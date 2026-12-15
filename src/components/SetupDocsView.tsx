@@ -197,15 +197,15 @@ export function SetupDocsView({
   return (
     <div className="space-y-6">
       {/* Header Summary Card */}
-      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5">
         <div className="space-y-1.5 max-w-2xl">
-          <div className="flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-blue-400 shrink-0" />
-            <h2 className="text-base font-semibold text-slate-50">
+          <div className="flex items-start sm:items-center gap-2">
+            <BookOpen className="w-4 h-4 text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
+            <h2 className="text-sm sm:text-base font-semibold text-slate-50">
               Self-Hosting on Linux, macOS, or Windows &amp; Complete User Guide
             </h2>
           </div>
-          <p className="text-sm text-slate-300 leading-relaxed">
+          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
             Host DragonGroup LocalBridge LAN on any computer on your network. Once running, every
             other machine or phone on your LAN connects immediately using the local link below—no
             software installation required on client devices.
@@ -215,7 +215,7 @@ export function SetupDocsView({
         <button
           type="button"
           onClick={() => void handleDownloadGuide()}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-4 h-4" />
           <span>Download USER_GUIDE.md</span>
@@ -377,7 +377,7 @@ export function SetupDocsView({
       </div>
 
       {/* Three OS One-Click Installer Selector */}
-      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 space-y-5">
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="text-sm font-semibold text-slate-50">
@@ -388,13 +388,13 @@ export function SetupDocsView({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#081020] border border-[#1E3054] rounded-lg shrink-0">
+          <div className="flex w-full sm:w-auto items-center gap-1 p-1 bg-[#081020] border border-[#1E3054] rounded-lg shrink-0">
             {(['linux', 'macos', 'windows'] as const).map((os) => (
               <button
                 key={os}
                 type="button"
                 onClick={() => setSelectedOs(os)}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`flex-1 sm:flex-initial min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   selectedOs === os
                     ? 'bg-blue-600 text-white'
                     : 'text-slate-400 hover:text-slate-100'
@@ -406,7 +406,7 @@ export function SetupDocsView({
           </div>
         </div>
 
-        <div className="border border-[#1E3054] bg-[#081020] rounded-lg p-5 space-y-4">
+        <div className="border border-[#1E3054] bg-[#081020] rounded-lg p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="text-sm font-semibold text-slate-100">{info.label}</div>
@@ -418,14 +418,14 @@ export function SetupDocsView({
             <button
               type="button"
               onClick={() => void handleDownloadInstaller(selectedOs)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Download {info.fileName}</span>
             </button>
           </div>
 
-          <ol className="space-y-2 text-sm text-slate-300 list-decimal list-inside">
+          <ol className="space-y-2 text-xs sm:text-sm text-slate-300 list-decimal list-inside">
             {info.steps.map((step, i) => (
               <li key={i} className="leading-relaxed">
                 {step}
@@ -435,15 +435,17 @@ export function SetupDocsView({
 
           <div className="space-y-2 pt-2">
             <div className="text-xs font-medium text-slate-400">Install Command</div>
-            <div className="flex items-center gap-2 bg-[#060B18] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
-              <Terminal className="w-4 h-4 text-blue-400 shrink-0" />
-              <code className="text-xs font-mono text-slate-200 break-all flex-1">
-                {info.runCommand}
-              </code>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#060B18] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
+              <div className="flex items-start sm:items-center gap-2 flex-1 min-w-0">
+                <Terminal className="w-4 h-4 text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
+                <code className="text-xs font-mono text-slate-200 break-all flex-1">
+                  {info.runCommand}
+                </code>
+              </div>
               <button
                 type="button"
                 onClick={() => void copyString('cmd', info.runCommand)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
+                className="self-end sm:self-auto min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
               >
                 {copiedKey === 'cmd' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -459,14 +461,14 @@ export function SetupDocsView({
             <div className="text-xs font-medium text-slate-400">
               Firewall Port 3000 (Allow Other LAN Machines)
             </div>
-            <div className="flex items-center gap-2 bg-[#060B18] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#060B18] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
               <code className="text-xs font-mono text-slate-300 break-all flex-1">
                 {info.firewallNote}
               </code>
               <button
                 type="button"
                 onClick={() => void copyString('fw', info.firewallNote)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
+                className="self-end sm:self-auto min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
               >
                 {copiedKey === 'fw' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />

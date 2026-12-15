@@ -178,6 +178,7 @@ export default function App() {
   const allNavItems: Array<{
     id: WorkspaceTab;
     label: string;
+    shortLabel: string;
     count?: number;
     icon: React.ReactNode;
     hostOnly?: boolean;
@@ -185,18 +186,21 @@ export default function App() {
     {
       id: 'files',
       label: 'Shared Files',
+      shortLabel: 'Files',
       count: files.length + hostShares.length,
       icon: <FolderUp className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'printers',
       label: 'Printers & Queue',
+      shortLabel: 'Printers',
       count: printers.length,
       icon: <Printer className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'devices',
       label: 'Connected Devices',
+      shortLabel: 'Devices',
       count: devices.length,
       icon: <Laptop className="w-4 h-4 shrink-0" />,
       hostOnly: true,
@@ -204,12 +208,14 @@ export default function App() {
     {
       id: 'access',
       label: 'LAN Access & PIN',
+      shortLabel: 'Access',
       icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
       hostOnly: true,
     },
     {
       id: 'docs',
       label: 'Setup & Docs',
+      shortLabel: 'Setup',
       count: updateStatus?.updateAvailable ? 1 : undefined,
       icon: <BookOpen className="w-4 h-4 shrink-0" />,
       hostOnly: true,
@@ -265,7 +271,7 @@ export default function App() {
 
   return (
     <div
-      className="min-h-screen bg-[#060B18] text-slate-100 flex"
+      className="min-h-screen bg-[#060B18] text-slate-100 flex overflow-x-hidden"
       onDragEnter={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           setWindowDragging(true);
@@ -291,11 +297,11 @@ export default function App() {
       {windowDragging && (
         <div
           onDragLeave={() => setWindowDragging(false)}
-          className="fixed inset-0 z-50 bg-blue-950/60 border-4 border-dashed border-blue-500 flex items-center justify-center pointer-events-none"
+          className="fixed inset-0 z-50 bg-blue-950/60 border-4 border-dashed border-blue-500 flex items-center justify-center pointer-events-none p-4"
         >
-          <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl px-8 py-6 text-center">
+          <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl px-6 py-5 sm:px-8 sm:py-6 text-center max-w-md">
             <UploadCloud className="w-8 h-8 text-blue-400 mx-auto mb-2" />
-            <p className="text-base font-semibold text-slate-50">
+            <p className="text-sm sm:text-base font-semibold text-slate-50">
               Drop files to share across your LAN (up to 10 GB)
             </p>
           </div>
@@ -310,14 +316,14 @@ export default function App() {
         />
       )}
 
-      {/* Left Sidebar (256px) */}
+      {/* Left Sidebar (256px on desktop, slide-over drawer on mobile/tablet) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#081020] border-r border-[#1E3054] flex flex-col justify-between transition-transform duration-150 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-72 sm:w-64 bg-[#081020] border-r border-[#1E3054] flex flex-col justify-between transition-transform duration-150 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div>
-          <div className="h-16 px-5 border-b border-[#1E3054] flex items-center justify-between gap-2">
+          <div className="h-14 lg:h-16 px-4 sm:px-5 border-b border-[#1E3054] flex items-center justify-between gap-2">
             <span
               title={SYSTEM_BRAND_NAME}
               className="text-sm font-bold tracking-tight text-slate-50 whitespace-nowrap truncate"
@@ -328,7 +334,7 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Close navigation"
-              className="p-1.5 text-slate-400 hover:text-slate-100 lg:hidden"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center -mr-2 text-slate-400 hover:text-slate-100 lg:hidden"
             >
               <X className="w-4 h-4" />
             </button>
@@ -345,7 +351,7 @@ export default function App() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[#11203D] text-blue-300 border border-[#1E3054]'
                       : 'text-slate-400 hover:text-slate-100 hover:bg-[#0D182E]'
@@ -412,30 +418,30 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="h-16 bg-[#081020] border-b border-[#1E3054] px-6 flex items-center justify-between gap-6">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-20 h-12 lg:h-16 bg-[#081020]/95 backdrop-blur border-b border-[#1E3054] px-3 sm:px-6 flex items-center justify-between gap-3 sm:gap-6">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation"
-              className="p-2 -ml-2 text-slate-400 hover:text-slate-100 lg:hidden"
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center -ml-1.5 text-slate-300 hover:text-slate-100 lg:hidden"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-400 hidden sm:inline whitespace-nowrap">
+              <span className="text-slate-400 hidden sm:inline whitespace-nowrap truncate max-w-[180px]">
                 {hostDisplayName}
               </span>
               <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
                 /
               </span>
-              <h1 className="text-base font-semibold text-slate-50 truncate">
+              <h1 className="text-sm sm:text-base font-semibold text-slate-50 truncate">
                 {TAB_LABELS[activeTab]}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <input
               ref={headerUploadInputRef}
               type="file"
@@ -453,25 +459,27 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openPrintForPrinter()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Printer className="w-4 h-4" />
-                <span>Send Print Job</span>
+                <span className="hidden sm:inline">Send Print Job</span>
+                <span className="sm:hidden">Print</span>
               </button>
             ) : activeTab === 'docs' ? (
               <button
                 type="button"
                 onClick={() => void downloadUserGuide()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <BookOpen className="w-4 h-4" />
-                <span>Download Guide</span>
+                <span className="hidden sm:inline">Download Guide</span>
+                <span className="sm:hidden">Guide</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => headerUploadInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <UploadCloud className="w-4 h-4" />
                 <span>Share Files</span>
@@ -480,7 +488,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 px-4 pt-4 pb-20 sm:px-6 sm:pt-6 lg:p-8 max-w-7xl w-full mx-auto space-y-5 sm:space-y-6">
           {isUpdatingNow && updateStatus && (
             <div
               role="status"
@@ -682,7 +690,42 @@ export default function App() {
               onDownloadUserGuide={downloadUserGuide}
             />
           )}
+          <div className="lg:hidden pt-2 text-center text-[11px] text-slate-500 select-none">
+            {SYSTEM_BRAND_NAME} · This PC: {deviceName} · Owner: {SYSTEM_OWNER}
+          </div>
         </main>
+
+        {/* Mobile & Tablet Sticky Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile workspace navigation"
+          className="lg:hidden fixed inset-x-0 bottom-0 z-20 h-14 bg-[#081020]/95 backdrop-blur border-t border-[#1E3054] flex items-stretch justify-around px-1"
+        >
+          {navItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex-1 min-w-0 min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors ${
+                  active ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  {item.icon}
+                  {typeof item.count === 'number' && item.count > 0 && (
+                    <span className="ml-1 text-[10px] font-mono tabular-nums text-slate-400">
+                      {item.count > 99 ? '99+' : item.count}
+                    </span>
+                  )}
+                </span>
+                <span className="truncate max-w-full">
+                  {navItems.length <= 2 ? item.label : item.shortLabel}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
       <FilePreviewDrawer

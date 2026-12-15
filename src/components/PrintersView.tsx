@@ -169,9 +169,9 @@ export function PrintersView({
   return (
     <div className="space-y-6">
       {/* Top Action & Spooler Summary */}
-      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-slate-50">
               Host Print Spooler Status
             </h2>
@@ -180,15 +180,15 @@ export function PrintersView({
               {osSpoolerAvailable ? 'Active' : 'Bridge / IP Mode'}
             </span>
           </div>
-          <p className="text-sm text-slate-300 mt-1">{osSpoolerMessage}</p>
+          <p className="text-xs sm:text-sm text-slate-300 mt-1">{osSpoolerMessage}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={handleRescan}
             disabled={scanning}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
           >
             <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
             <span>{scanning ? 'Scanning...' : 'Rescan Drivers'}</span>
@@ -196,7 +196,7 @@ export function PrintersView({
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>Add Network / Test Printer</span>
@@ -204,7 +204,7 @@ export function PrintersView({
           <button
             type="button"
             onClick={() => onOpenPrintModal()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
           >
             <Printer className="w-4 h-4" />
             <span>New Print Job</span>
@@ -362,28 +362,28 @@ export function PrintersView({
       )}
 
       {/* Workstation USB Driver Print Bridge Banner */}
-      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-          <div className="space-y-2 max-w-2xl">
-            <div className="flex items-center gap-2">
-              <Laptop className="w-4 h-4 text-blue-400 shrink-0" />
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5 sm:gap-6">
+          <div className="space-y-2 max-w-2xl min-w-0">
+            <div className="flex items-start sm:items-center gap-2">
+              <Laptop className="w-4 h-4 text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
               <h3 className="text-sm font-semibold text-slate-50">
                 Share USB &amp; Driver-Installed Printers From Any Workstation
               </h3>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
               For printers without Wi-Fi or Ethernet that are connected via USB drivers to a
               Windows, macOS, or Linux PC on your LAN, run this zero-dependency Node.js bridge
               on that PC. Its installed driver printers immediately appear below for everyone.
             </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
+            <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
               <code className="text-xs font-mono text-slate-200 break-all flex-1">
                 {agentCommand}
               </code>
               <button
                 type="button"
                 onClick={() => void handleCopyCommand()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
+                className="self-end sm:self-auto min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
               >
                 <Copy className="w-3.5 h-3.5" />
                 <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
@@ -395,7 +395,7 @@ export function PrintersView({
             <button
               type="button"
               onClick={() => void onDownloadAgent()}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+              className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
               <span>Download Print Bridge (.mjs)</span>
@@ -404,7 +404,7 @@ export function PrintersView({
               <button
                 type="button"
                 onClick={() => void handleCreateToken()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-blue-200 bg-blue-950/60 border border-blue-800/70 hover:bg-blue-900/60 rounded-lg transition-colors whitespace-nowrap"
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-blue-200 bg-blue-950/60 border border-blue-800/70 hover:bg-blue-900/60 rounded-lg transition-colors whitespace-nowrap"
               >
                 <span>
                   {agentToken ? 'Regenerate Pairing Token' : 'Generate Pairing Token'}
@@ -488,13 +488,13 @@ export function PrintersView({
                     </span>
                   </div>
 
-                  <div className="pt-3 border-t border-[#1E3054] flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                  <div className="pt-3 border-t border-[#1E3054] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {isIp && (
                         <button
                           type="button"
                           onClick={() => void onProbePrinter(printer.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-[#11203D] rounded-md transition-colors whitespace-nowrap"
+                          className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-[#11203D] rounded-md transition-colors whitespace-nowrap"
                         >
                           <Network className="w-3.5 h-3.5" />
                           <span>Test Reachability</span>
@@ -505,7 +505,7 @@ export function PrintersView({
                           type="button"
                           onClick={() => void onDeletePrinter(printer.id)}
                           aria-label={`Remove ${printer.name}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-red-400 hover:bg-red-950/50 rounded-md transition-colors whitespace-nowrap"
+                          className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-red-400 hover:bg-red-950/50 rounded-md transition-colors whitespace-nowrap"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Remove</span>
@@ -516,7 +516,7 @@ export function PrintersView({
                     <button
                       type="button"
                       onClick={() => onOpenPrintModal(printer.id)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap ml-auto"
                     >
                       <Printer className="w-3.5 h-3.5" />
                       <span>Print File</span>
@@ -529,7 +529,7 @@ export function PrintersView({
         )}
       </div>
 
-      {/* Shared Print Queue Table */}
+      {/* Shared Print Queue Table & Mobile Cards */}
       <div className="space-y-3">
         <h3 className="text-sm font-semibold text-slate-100">
           Shared Print Queue ({printJobs.length})
@@ -541,57 +541,99 @@ export function PrintersView({
               on any shared file or printer above to spool a job over the LAN.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
-                    <th className="py-3 px-5">Document</th>
-                    <th className="py-3 px-4">Printer &amp; Options</th>
-                    <th className="py-3 px-4">Submitted By</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-5 text-right">Time</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1E3054] text-sm">
-                  {printJobs.map((job) => (
-                    <tr key={job.id} className="hover:bg-[#11203D]/60 transition-colors">
-                      <td className="py-3 px-5 max-w-[260px]">
-                        <div className="font-medium text-slate-100 truncate">
+            <>
+              {/* Mobile & Portrait Tablet Print Queue Cards */}
+              <div className="md:hidden divide-y divide-[#1E3054]">
+                {printJobs.map((job) => (
+                  <div key={job.id} className="p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-100 break-words">
                           {job.fileName}
                         </div>
-                        <div className="text-xs font-mono tabular-nums text-slate-400">
-                          {formatBytes(job.fileSizeBytes)}
+                        <div className="text-xs font-mono tabular-nums text-slate-400 mt-0.5">
+                          {formatBytes(job.fileSizeBytes)} · {job.submittedBy}
                         </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="text-sm text-slate-200 font-medium">
-                          {job.printerName}
-                        </div>
-                        <div className="text-xs text-slate-400 tabular-nums">
-                          {job.copies} cop{job.copies === 1 ? 'y' : 'ies'}
-                          <span aria-hidden="true"> · </span>
-                          {job.orientation}
-                          <span aria-hidden="true"> · </span>
-                          {job.duplex}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-300 whitespace-nowrap">
-                        {job.submittedBy}
-                      </td>
-                      <td className="py-3 px-4 max-w-[280px]">
-                        {renderJobStatus(job.status)}
-                        <div className="text-xs text-slate-400 mt-0.5 truncate">
-                          {job.statusDetail}
-                        </div>
-                      </td>
-                      <td className="py-3 px-5 text-right text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                      </div>
+                      <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
                         {formatClockTime(job.updatedAt)}
-                      </td>
+                      </span>
+                    </div>
+
+                    <div className="text-xs text-slate-300">
+                      <span className="font-medium text-slate-200">{job.printerName}</span>
+                      <span aria-hidden="true"> · </span>
+                      <span className="tabular-nums text-slate-400">
+                        {job.copies} cop{job.copies === 1 ? 'y' : 'ies'} · {job.orientation} ·{' '}
+                        {job.duplex}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      {renderJobStatus(job.status)}
+                      {job.statusDetail && (
+                        <span className="text-xs text-slate-400 truncate max-w-[60%]">
+                          {job.statusDetail}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
+                      <th className="py-3 px-5">Document</th>
+                      <th className="py-3 px-4">Printer &amp; Options</th>
+                      <th className="py-3 px-4">Submitted By</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-5 text-right">Time</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#1E3054] text-sm">
+                    {printJobs.map((job) => (
+                      <tr key={job.id} className="hover:bg-[#11203D]/60 transition-colors">
+                        <td className="py-3 px-5 max-w-[260px]">
+                          <div className="font-medium text-slate-100 truncate">
+                            {job.fileName}
+                          </div>
+                          <div className="text-xs font-mono tabular-nums text-slate-400">
+                            {formatBytes(job.fileSizeBytes)}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="text-sm text-slate-200 font-medium">
+                            {job.printerName}
+                          </div>
+                          <div className="text-xs text-slate-400 tabular-nums">
+                            {job.copies} cop{job.copies === 1 ? 'y' : 'ies'}
+                            <span aria-hidden="true"> · </span>
+                            {job.orientation}
+                            <span aria-hidden="true"> · </span>
+                            {job.duplex}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-300 whitespace-nowrap">
+                          {job.submittedBy}
+                        </td>
+                        <td className="py-3 px-4 max-w-[280px]">
+                          {renderJobStatus(job.status)}
+                          <div className="text-xs text-slate-400 mt-0.5 truncate">
+                            {job.statusDetail}
+                          </div>
+                        </td>
+                        <td className="py-3 px-5 text-right text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                          {formatClockTime(job.updatedAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       </div>

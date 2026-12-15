@@ -214,16 +214,16 @@ export function HostFoldersBrowser({
   return (
     <div className="space-y-6">
       {/* Zero-Copy Explanation & Link Action Card */}
-      <div className="rounded-xl border border-[#1E3054] bg-[#0D182E] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-4">
-          <div className="w-11 h-11 rounded-lg bg-[#11203D] border border-[#1E3054] text-blue-400 flex items-center justify-center shrink-0">
+      <div className="rounded-xl border border-[#1E3054] bg-[#0D182E] p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3 sm:gap-4 min-w-0">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-lg bg-[#11203D] border border-[#1E3054] text-blue-400 flex items-center justify-center shrink-0">
             <HardDrive className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-50">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-semibold text-slate-50">
               Zero-Copy Host Folders on {hostHostname}
             </h2>
-            <p className="text-sm text-slate-400 mt-1">
+            <p className="text-xs sm:text-sm text-slate-400 mt-1">
               Share existing folders straight from disk without duplicating files into{' '}
               <code className="font-mono text-xs text-slate-300">data/vault/</code>
               <span aria-hidden="true"> · </span>
@@ -238,7 +238,7 @@ export function HostFoldersBrowser({
           <button
             type="button"
             onClick={openLinkModal}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <FolderPlus className="w-4 h-4" />
             <span>Link Host Folder</span>
@@ -315,7 +315,7 @@ export function HostFoldersBrowser({
                     <button
                       type="button"
                       onClick={() => openShare(share.id)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-lg transition-colors whitespace-nowrap"
+                      className="flex-1 sm:flex-initial min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-lg transition-colors whitespace-nowrap"
                     >
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Browse</span>
@@ -325,7 +325,7 @@ export function HostFoldersBrowser({
                         type="button"
                         onClick={() => void handleUnlink(share)}
                         title="Unlink folder from app (keeps original files intact)"
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#11203D] border border-[#1E3054] hover:text-red-300 hover:border-red-900/60 rounded-lg transition-colors whitespace-nowrap"
+                        className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#11203D] border border-[#1E3054] hover:text-red-300 hover:border-red-900/60 rounded-lg transition-colors whitespace-nowrap"
                       >
                         <Unlink className="w-3.5 h-3.5" />
                         <span>Unlink</span>
@@ -340,7 +340,7 @@ export function HostFoldersBrowser({
       ) : (
         <div className="space-y-4">
           {/* Breadcrumb & Search Toolbar */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
             <div className="flex flex-wrap items-center gap-1.5 text-sm">
               <button
                 type="button"
@@ -350,7 +350,7 @@ export function HostFoldersBrowser({
                   setCurrentRelPath('');
                   setSearch('');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-white rounded-md transition-colors whitespace-nowrap"
+                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-white rounded-md transition-colors whitespace-nowrap"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>All Host Folders</span>
@@ -362,7 +362,7 @@ export function HostFoldersBrowser({
                   <button
                     type="button"
                     onClick={() => void loadShareDir(activeShare.id, crumb.relativePath)}
-                    className={`px-2 py-1 text-xs rounded-md transition-colors truncate max-w-[180px] ${
+                    className={`min-h-[36px] px-2.5 py-1 text-xs rounded-md transition-colors truncate max-w-[160px] sm:max-w-[180px] ${
                       idx === browseData.breadcrumbs.length - 1
                         ? 'font-semibold text-blue-300 bg-[#11203D] border border-[#1E3054]'
                         : 'text-slate-300 hover:text-white'
@@ -374,16 +374,17 @@ export function HostFoldersBrowser({
               ))}
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 w-full lg:w-auto">
               <button
                 type="button"
                 onClick={() => void loadShareDir(activeShare.id, currentRelPath)}
                 title="Refresh folder"
-                className="p-2 text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-white rounded-lg transition-colors"
+                aria-label="Refresh folder"
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-white rounded-lg transition-colors shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${loadingBrowse ? 'animate-spin' : ''}`} />
               </button>
-              <div className="relative w-full sm:w-64">
+              <div className="relative flex-1 sm:w-64 sm:flex-initial">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
@@ -391,7 +392,7 @@ export function HostFoldersBrowser({
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search this folder..."
                   aria-label="Search current host folder"
-                  className="w-full pl-9 pr-3 py-2 text-sm bg-[#0D182E] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm bg-[#0D182E] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
               {isHostClient && (
@@ -399,10 +400,10 @@ export function HostFoldersBrowser({
                   type="button"
                   onClick={() => void handleUnlink(activeShare)}
                   title="Unlink folder from app (keeps original files intact)"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-red-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-red-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <Unlink className="w-3.5 h-3.5" />
-                  <span>Unlink</span>
+                  <span className="hidden sm:inline">Unlink</span>
                 </button>
               )}
             </div>
@@ -435,123 +436,209 @@ export function HostFoldersBrowser({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
-                      <th className="py-3 px-5">Name</th>
-                      <th className="py-3 px-4">Type &amp; Size</th>
-                      <th className="py-3 px-4">Modified</th>
-                      <th className="py-3 px-5 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1E3054] text-sm">
-                    {filteredFolders.map((folder) => (
-                      <tr
-                        key={folder.relativePath}
-                        className="hover:bg-[#11203D]/60 transition-colors"
-                      >
-                        <td className="py-3 px-5 max-w-[340px]">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void loadShareDir(activeShare.id, folder.relativePath)
-                            }
-                            className="flex items-center gap-3 min-w-0 text-left hover:text-blue-300 transition-colors"
-                          >
-                            <Folder className="w-4 h-4 text-blue-400 shrink-0" />
-                            <span className="font-medium text-slate-100 truncate">
-                              {folder.name}
-                            </span>
-                          </button>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
-                          Folder
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                          {formatRelativeTime(folder.modifiedAt)}
-                        </td>
-                        <td className="py-3 px-5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void loadShareDir(activeShare.id, folder.relativePath)
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
-                          >
-                            <span>Open</span>
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+              <>
+                {/* Mobile & Portrait Tablet Cards */}
+                <div className="md:hidden divide-y divide-[#1E3054]">
+                  {filteredFolders.map((folder) => (
+                    <button
+                      key={folder.relativePath}
+                      type="button"
+                      onClick={() =>
+                        void loadShareDir(activeShare.id, folder.relativePath)
+                      }
+                      className="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-[#11203D]/60 transition-colors min-h-[56px]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Folder className="w-4 h-4 text-blue-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-slate-100 truncate">
+                            {folder.name}
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                            Folder · {formatRelativeTime(folder.modifiedAt)}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    </button>
+                  ))}
 
-                    {filteredFiles.map((file) => {
-                      const previewable = isPreviewableFile(file.mimeType, file.extension);
-                      return (
+                  {filteredFiles.map((file) => {
+                    const previewable = isPreviewableFile(file.mimeType, file.extension);
+                    return (
+                      <div key={file.relativePath} className="p-4 space-y-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="mt-0.5">{renderCategoryIcon(file.category)}</div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-100 break-words">
+                              {file.name}
+                            </div>
+                            <div className="text-xs text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              <span>{categoryLabel(file.category)}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono uppercase">{file.extension}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono text-slate-300">
+                                {formatBytes(file.sizeBytes)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatRelativeTime(file.modifiedAt)}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {previewable && (
+                            <button
+                              type="button"
+                              onClick={() => onPreviewHostFile(file, activeShare.label)}
+                              className="flex-1 min-w-[90px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Preview</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onPrintHostFile(file)}
+                            className="flex-1 min-w-[90px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Print</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onDownloadHostFile(file)}
+                            className="flex-1 min-w-[110px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-lg transition-colors whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Download</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table Layout */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
+                        <th className="py-3 px-5">Name</th>
+                        <th className="py-3 px-4">Type &amp; Size</th>
+                        <th className="py-3 px-4">Modified</th>
+                        <th className="py-3 px-5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E3054] text-sm">
+                      {filteredFolders.map((folder) => (
                         <tr
-                          key={file.relativePath}
+                          key={folder.relativePath}
                           className="hover:bg-[#11203D]/60 transition-colors"
                         >
                           <td className="py-3 px-5 max-w-[340px]">
-                            <div className="flex items-center gap-3 min-w-0">
-                              {renderCategoryIcon(file.category)}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void loadShareDir(activeShare.id, folder.relativePath)
+                              }
+                              className="flex items-center gap-3 min-w-0 text-left hover:text-blue-300 transition-colors"
+                            >
+                              <Folder className="w-4 h-4 text-blue-400 shrink-0" />
                               <span className="font-medium text-slate-100 truncate">
-                                {file.name}
+                                {folder.name}
                               </span>
-                            </div>
+                            </button>
                           </td>
-                          <td className="py-3 px-4 text-xs text-slate-300 tabular-nums whitespace-nowrap">
-                            <span>{categoryLabel(file.category)}</span>
-                            <span aria-hidden="true"> · </span>
-                            <span className="font-mono uppercase">{file.extension}</span>
-                            <span aria-hidden="true"> · </span>
-                            <span className="font-mono">{formatBytes(file.sizeBytes)}</span>
+                          <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
+                            Folder
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                            {formatRelativeTime(file.modifiedAt)}
+                            {formatRelativeTime(folder.modifiedAt)}
                           </td>
                           <td className="py-3 px-5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {previewable && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onPreviewHostFile(file, activeShare.label)
-                                  }
-                                  title="Preview file"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>Preview</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onPrintHostFile(file)}
-                                title="Print over LAN"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                                <span>Print</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void onDownloadHostFile(file)}
-                                title="Stream directly from host disk"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-md transition-colors whitespace-nowrap"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>Download</span>
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void loadShareDir(activeShare.id, folder.relativePath)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                            >
+                              <span>Open</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
                           </td>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                      ))}
+
+                      {filteredFiles.map((file) => {
+                        const previewable = isPreviewableFile(file.mimeType, file.extension);
+                        return (
+                          <tr
+                            key={file.relativePath}
+                            className="hover:bg-[#11203D]/60 transition-colors"
+                          >
+                            <td className="py-3 px-5 max-w-[340px]">
+                              <div className="flex items-center gap-3 min-w-0">
+                                {renderCategoryIcon(file.category)}
+                                <span className="font-medium text-slate-100 truncate">
+                                  {file.name}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                              <span>{categoryLabel(file.category)}</span>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-mono uppercase">{file.extension}</span>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-mono">{formatBytes(file.sizeBytes)}</span>
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                              {formatRelativeTime(file.modifiedAt)}
+                            </td>
+                            <td className="py-3 px-5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {previewable && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onPreviewHostFile(file, activeShare.label)
+                                    }
+                                    title="Preview file"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>Preview</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onPrintHostFile(file)}
+                                  title="Print over LAN"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>Print</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void onDownloadHostFile(file)}
+                                  title="Stream directly from host disk"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-md transition-colors whitespace-nowrap"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Download</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -560,18 +647,18 @@ export function HostFoldersBrowser({
       {/* Link Host Folder Modal (Path Input + In-App Host Directory Browser) */}
       {linkModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-[#020612]/80 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#020612]/80 flex items-center justify-center p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="link-host-folder-title"
         >
-          <div className="w-full max-w-xl bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[#1E3054]">
-              <div className="flex items-center gap-2.5">
-                <FolderPlus className="w-5 h-5 text-blue-400" />
+          <div className="w-full max-w-xl max-h-[90dvh] bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden flex flex-col">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#1E3054] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FolderPlus className="w-5 h-5 text-blue-400 shrink-0" />
                 <h3
                   id="link-host-folder-title"
-                  className="text-base font-semibold text-slate-50"
+                  className="text-sm sm:text-base font-semibold text-slate-50 truncate"
                 >
                   Link Host Folder (Zero-Copy)
                 </h3>
@@ -580,13 +667,13 @@ export function HostFoldersBrowser({
                 type="button"
                 onClick={() => setLinkModalOpen(false)}
                 aria-label="Close modal"
-                className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-[#11203D]"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center -mr-1.5 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-[#11203D]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleLinkSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleLinkSubmit} className="p-4 sm:p-6 space-y-4 overflow-y-auto">
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label
@@ -602,7 +689,7 @@ export function HostFoldersBrowser({
                       setPickerVisible(next);
                       if (next && !pickerData) void loadPickerDir(folderPathInput || undefined);
                     }}
-                    className="text-xs font-medium text-blue-400 hover:text-blue-300"
+                    className="text-xs font-medium text-blue-400 hover:text-blue-300 py-1"
                   >
                     {pickerVisible ? 'Hide Host Browser' : 'Browse Host'}
                   </button>
@@ -613,19 +700,19 @@ export function HostFoldersBrowser({
                   value={folderPathInput}
                   onChange={(e) => setFolderPathInput(e.target.value)}
                   placeholder="/home/user/Downloads or D:\Media"
-                  className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
               {pickerVisible && (
                 <div className="border border-[#1E3054] bg-[#081020] rounded-lg overflow-hidden">
                   <div className="px-3 py-2 border-b border-[#1E3054] flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => void loadPickerDir(pickerData?.homePath)}
                         title="Host Home Folder"
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
+                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
                       >
                         <Home className="w-3 h-3" />
                         <span>Home</span>
@@ -634,7 +721,7 @@ export function HostFoldersBrowser({
                         <button
                           type="button"
                           onClick={() => void loadPickerDir(pickerData.parentPath!)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
                         >
                           <ArrowLeft className="w-3 h-3" />
                           <span>Up</span>
@@ -645,13 +732,13 @@ export function HostFoldersBrowser({
                           key={root}
                           type="button"
                           onClick={() => void loadPickerDir(root)}
-                          className="px-2 py-1 text-xs font-mono text-slate-300 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
+                          className="min-h-[34px] px-2.5 py-1 text-xs font-mono text-slate-300 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
                         >
                           {root}
                         </button>
                       ))}
                     </div>
-                    <span className="text-xs font-mono text-slate-400 truncate max-w-[220px]">
+                    <span className="text-xs font-mono text-slate-400 truncate max-w-full sm:max-w-[220px]">
                       {pickerData?.currentPath || ''}
                     </span>
                   </div>
@@ -672,7 +759,7 @@ export function HostFoldersBrowser({
                           key={dir.fullPath}
                           type="button"
                           onClick={() => void loadPickerDir(dir.fullPath)}
-                          className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs text-slate-200 hover:bg-[#11203D] transition-colors"
+                          className="w-full min-h-[42px] px-3.5 py-2 flex items-center justify-between gap-2 text-left text-xs text-slate-200 hover:bg-[#11203D] transition-colors"
                         >
                           <span className="flex items-center gap-2 min-w-0">
                             <Folder className="w-3.5 h-3.5 text-blue-400 shrink-0" />
@@ -699,7 +786,7 @@ export function HostFoldersBrowser({
                   value={labelInput}
                   onChange={(e) => setLabelInput(e.target.value)}
                   placeholder="Defaults to folder name"
-                  className="w-full px-3.5 py-2.5 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
@@ -712,18 +799,18 @@ export function HostFoldersBrowser({
                 </div>
               )}
 
-              <div className="pt-2 border-t border-[#1E3054] flex items-center justify-end gap-2.5">
+              <div className="pt-2 border-t border-[#1E3054] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
                 <button
                   type="button"
                   onClick={() => setLinkModalOpen(false)}
-                  className="px-4 py-2 text-sm font-medium text-slate-300 hover:text-white rounded-lg hover:bg-[#11203D]"
+                  className="min-h-[44px] px-4 py-2 text-sm font-medium text-slate-300 hover:text-white rounded-lg hover:bg-[#11203D]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={linking || !folderPathInput.trim()}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors"
                 >
                   <FolderPlus className="w-4 h-4" />
                   <span>{linking ? 'Linking...' : 'Link This Folder'}</span>

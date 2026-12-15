@@ -36,14 +36,14 @@ export function PinGate({
   };
 
   return (
-    <div className="min-h-screen bg-[#060B18] flex items-center justify-center px-6 py-12">
-      <div className="w-full max-w-md bg-[#0D182E] border border-[#1E3054] rounded-xl p-8">
+    <div className="min-h-screen bg-[#060B18] flex items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
+      <div className="w-full max-w-md bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-10 h-10 rounded-lg bg-[#11203D] border border-[#1E3054] flex items-center justify-center text-blue-400 shrink-0">
             <Lock className="w-5 h-5" />
           </div>
-          <div>
-            <h1 className="text-lg font-semibold text-slate-50">
+          <div className="min-w-0">
+            <h1 className="text-lg font-semibold text-slate-50 truncate">
               {hostDisplayName || SYSTEM_BRAND_NAME}
             </h1>
             <p className="text-sm text-slate-400">
@@ -67,7 +67,7 @@ export function PinGate({
               onChange={(e) => setDeviceName(e.target.value)}
               maxLength={48}
               placeholder="e.g., FrontDesk-PC"
-              className="w-full px-3.5 py-2.5 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              className="w-full min-h-[44px] px-3.5 py-2.5 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
           </div>
 
@@ -85,7 +85,7 @@ export function PinGate({
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               placeholder="Enter LAN PIN"
-              className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              className="w-full min-h-[44px] px-3.5 py-2.5 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
           </div>
 
@@ -101,7 +101,7 @@ export function PinGate({
           <button
             type="submit"
             disabled={submitting}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
           >
             <span>{submitting ? 'Verifying...' : 'Unlock Local Workspace'}</span>
             <ArrowRight className="w-4 h-4" />

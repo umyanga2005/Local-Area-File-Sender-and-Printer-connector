@@ -122,16 +122,16 @@ export function PrintJobModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#020612]/75 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#020612]/75 flex items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="print-modal-title"
     >
-      <div className="w-full max-w-lg bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#1E3054]">
-          <div className="flex items-center gap-2.5">
-            <Printer className="w-5 h-5 text-blue-400" />
-            <h2 id="print-modal-title" className="text-base font-semibold text-slate-50">
+      <div className="w-full max-w-lg max-h-[90dvh] bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden flex flex-col">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 sm:py-4 border-b border-[#1E3054] shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Printer className="w-5 h-5 text-blue-400 shrink-0" />
+            <h2 id="print-modal-title" className="text-sm sm:text-base font-semibold text-slate-50 truncate">
               Send Print Job Over LAN
             </h2>
           </div>
@@ -139,13 +139,13 @@ export function PrintJobModal({
             type="button"
             onClick={onClose}
             aria-label="Close print dialog"
-            className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-[#11203D] transition-colors"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center -mr-1.5 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-[#11203D] transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-5 overflow-y-auto">
           <div>
             <label
               htmlFor="print-file-select"
@@ -220,7 +220,7 @@ export function PrintJobModal({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
                 htmlFor="print-copies"
@@ -316,29 +316,29 @@ export function PrintJobModal({
             </div>
           )}
 
-          <div className="pt-2 border-t border-[#1E3054] flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-3 border-t border-[#1E3054] flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
             <button
               type="button"
               disabled={!initialHostFile && !selectedFile}
               onClick={handleLocalBrowserPrint}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
               <Monitor className="w-4 h-4" />
               <span>Browser Print</span>
             </button>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center gap-2.5">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-slate-300 hover:text-white rounded-lg hover:bg-[#11203D] transition-colors whitespace-nowrap"
+                className="min-h-[44px] px-4 py-2 text-sm font-medium text-slate-300 hover:text-white rounded-lg hover:bg-[#11203D] transition-colors whitespace-nowrap"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting || !hasFileSelection || !printerId}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Printer className="w-4 h-4" />
                 <span>{submitting ? 'Queuing...' : 'Send to Printer'}</span>

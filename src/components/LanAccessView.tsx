@@ -93,16 +93,16 @@ export function LanAccessView({
   return (
     <div className="space-y-6">
       {/* LAN Discovery URLs & QR Codes */}
-      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 space-y-5">
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-blue-400" />
+              <QrCode className="w-4 h-4 text-blue-400 shrink-0" />
               <h2 className="text-sm font-semibold text-slate-50">
                 Connect Other Machines on Your Local Network
               </h2>
             </div>
-            <p className="text-sm text-slate-300 mt-1">
+            <p className="text-xs sm:text-sm text-slate-300 mt-1">
               Open any address below from another PC, laptop, or phone on the same Wi-Fi or
               Ethernet network. Zero internet connection required.
             </p>
@@ -115,14 +115,14 @@ export function LanAccessView({
         {networkInterfaces.length === 0 ? (
           <div className="px-4 py-6 text-sm text-slate-300 bg-[#081020] border border-[#1E3054] rounded-lg">
             No active external IPv4 LAN interface detected. Current address:{' '}
-            <span className="font-mono text-slate-100">{window.location.origin}</span>
+            <span className="font-mono text-slate-100 break-all">{window.location.origin}</span>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {networkInterfaces.map((iface) => (
               <div
                 key={`${iface.name}-${iface.address}`}
-                className="border border-[#1E3054] rounded-lg p-4 flex items-center gap-4 bg-[#081020]"
+                className="border border-[#1E3054] rounded-lg p-4 flex flex-col sm:flex-row items-start sm:items-center gap-4 bg-[#081020]"
               >
                 {iface.qrSvg && (
                   <div className="w-28 h-28 bg-white border border-[#1E3054] rounded-md p-1.5 shrink-0 flex items-center justify-center">
@@ -133,7 +133,7 @@ export function LanAccessView({
                     />
                   </div>
                 )}
-                <div className="min-w-0 flex-1 space-y-2">
+                <div className="min-w-0 w-full flex-1 space-y-2">
                   <div className="text-xs text-slate-400">
                     Interface <span className="font-mono text-slate-200">{iface.name}</span>
                   </div>
@@ -143,7 +143,7 @@ export function LanAccessView({
                   <button
                     type="button"
                     onClick={() => void copyText(iface.url)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
                   >
                     {copiedUrl === iface.url ? (
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -207,19 +207,19 @@ export function LanAccessView({
                   >
                     {security.pinRequired ? 'Set New PIN' : 'Create Workspace PIN'}
                   </label>
-                  <div className="flex gap-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2.5">
                     <input
                       id="config-pin"
                       type="password"
                       value={newPin}
                       onChange={(e) => setNewPin(e.target.value)}
                       placeholder="4–32 characters"
-                      className="flex-1 px-3.5 py-2 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="flex-1 min-h-[42px] px-3.5 py-2 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     />
                     <button
                       type="submit"
                       disabled={pinSaving}
-                      className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0"
+                      className="min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0"
                     >
                       {security.pinRequired ? 'Update PIN' : 'Enable PIN'}
                     </button>
