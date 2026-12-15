@@ -150,18 +150,29 @@ async function resolveEffectiveRemote(token?: string): Promise<string> {
   return GITHUB_REPO_URL;
 }
 
-async function runNpm(args: string[], timeoutMs = 180_000): Promise<void> {
+async function runNpm(
+  args: string[],
+  timeoutMs = 180_000,
+  options?: { includeDev?: boolean }
+): Promise<void> {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (options?.includeDev) {
+    delete env.NODE_ENV;
+    delete env.NPM_CONFIG_OMIT;
+  }
   if (process.platform === 'win32') {
     const comspec = process.env.ComSpec || 'cmd.exe';
     await execFileAsync(comspec, ['/d', '/c', 'npm', ...args], {
       cwd: process.cwd(),
       timeout: timeoutMs,
+      env,
     });
     return;
   }
   await execFileAsync('npm', args, {
     cwd: process.cwd(),
     timeout: timeoutMs,
+    env,
   });
 }
 
@@ -413,7 +424,9 @@ export async function applyGitHubUpdate(
     await runGit(['pull', '--ff-only', remote, 'HEAD'], 60_000, tokenInfo.token);
 
     setStep('installing', 'Installing updated dependencies...');
-    await runNpm(['install', '--legacy-peer-deps'], 180_000);
+    await runNpm(['install', '--legacy-peer-deps', '--include=dev'], 180_000, {
+      includeDev: true,
+    });
 
     setStep('building', 'Rebuilding LocalBridge LAN web interface...');
     await runNpm(['run', 'build'], 180_000);
