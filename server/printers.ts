@@ -29,12 +29,62 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
 
   if (process.platform === 'win32') {
     try {
-      const psScript =
-        'Get-Printer | Select-Object Name,DriverName,PortName,PrinterStatus,Default | ConvertTo-Json -Compress';
+      const psScript = [
+        '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+        '$ErrorActionPreference = "SilentlyContinue"',
+        '$map = @{}',
+        'function Add-Entry($name, $driver, $port, $offline, $busy, $isDef) {',
+        '  if ([string]::IsNullOrWhiteSpace($name)) { return }',
+        '  $clean = $name.Trim()',
+        '  $key = $clean.ToLowerInvariant()',
+        '  if (-not $map.ContainsKey($key)) {',
+        '    $map[$key] = [PSCustomObject]@{',
+        '      Name = $clean',
+        '      DriverName = if ($driver) { [string]$driver } else { "" }',
+        '      PortName = if ($port) { [string]$port } else { "" }',
+        '      Offline = [bool]$offline',
+        '      Busy = [bool]$busy',
+        '      Default = [bool]$isDef',
+        '    }',
+        '  } else {',
+        '    $e = $map[$key]',
+        '    if (-not $e.DriverName -and $driver) { $e.DriverName = [string]$driver }',
+        '    if (-not $e.PortName -and $port) { $e.PortName = [string]$port }',
+        '    if ($isDef) { $e.Default = $true }',
+        '  }',
+        '}',
+        'try {',
+        '  $wmi = Get-CimInstance -ClassName Win32_Printer',
+        '  if (-not $wmi) { $wmi = Get-WmiObject -Class Win32_Printer }',
+        '  foreach ($p in $wmi) {',
+        '    $isOff = [bool]$p.WorkOffline -or ($p.PrinterStatus -eq 7) -or (($p.PrinterState -band 128) -ne 0)',
+        '    $isBusy = ($p.PrinterStatus -eq 4) -or ($p.PrinterStatus -eq 5)',
+        '    Add-Entry $p.Name $p.DriverName $p.PortName $isOff $isBusy $p.Default',
+        '  }',
+        '} catch {}',
+        'try {',
+        '  foreach ($p in (Get-Printer)) {',
+        '    $st = ([string]$p.PrinterStatus).ToLowerInvariant()',
+        '    $isOff = ($st -eq "offline") -or ($p.PrinterStatus -eq 7)',
+        '    $isBusy = ($st -eq "printing") -or ($p.PrinterStatus -eq 4)',
+        '    Add-Entry $p.Name $p.DriverName $p.PortName $isOff $isBusy $p.Default',
+        '  }',
+        '} catch {}',
+        'try {',
+        '  Add-Type -AssemblyName System.Drawing',
+        '  $defName = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName',
+        '  foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {',
+        '    Add-Entry $n "Windows Driver" "" $false $false ($n -eq $defName)',
+        '  }',
+        '} catch {}',
+        '$list = @($map.Values)',
+        'if ($list.Count -eq 0) { "[]" } else { ConvertTo-Json -InputObject $list -Compress }',
+      ].join('\n');
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
       const { stdout } = await execFileAsync(
         'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', psScript],
-        { timeout: 6000 }
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+        { timeout: 12_000, maxBuffer: 2 * 1024 * 1024 }
       );
       const raw = stdout.trim();
       if (!raw) {
@@ -49,14 +99,16 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
             Name?: string;
             DriverName?: string;
             PortName?: string;
-            PrinterStatus?: number | string;
+            Offline?: boolean;
+            Busy?: boolean;
             Default?: boolean;
           }>
         | {
             Name?: string;
             DriverName?: string;
             PortName?: string;
-            PrinterStatus?: number | string;
+            Offline?: boolean;
+            Busy?: boolean;
             Default?: boolean;
           };
       const rows = Array.isArray(parsed) ? parsed : [parsed];
@@ -64,9 +116,6 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
         .filter((row) => typeof row.Name === 'string' && row.Name.trim().length > 0)
         .map((row) => {
           const name = row.Name!.trim();
-          const statusOffline =
-            String(row.PrinterStatus || '').toLowerCase() === 'offline' ||
-            row.PrinterStatus === 7;
           return {
             id: `host-os:${name}`,
             name,
@@ -74,7 +123,7 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
             hostMachineName: hostName,
             osDriverName: name,
             driverDetail: [row.DriverName, row.PortName].filter(Boolean).join(' · ') || 'Windows Driver',
-            status: statusOffline ? 'offline' : 'ready',
+            status: row.Offline ? 'offline' : row.Busy ? 'busy' : 'ready',
             isDefault: Boolean(row.Default),
             capabilities: {
               duplex: true,

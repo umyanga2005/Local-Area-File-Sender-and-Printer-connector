@@ -1,10 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   BookOpen,
   FolderUp,
   Laptop,
   Menu,
   Printer,
+  RefreshCw,
   ShieldCheck,
   UploadCloud,
   Wifi,
@@ -39,6 +41,7 @@ export default function App() {
     renameDevice,
     snapshot,
     security,
+    updateStatus,
     uploads,
     bannerError,
     clearBannerError,
@@ -61,6 +64,8 @@ export default function App() {
     downloadUserGuide,
     updatePinConfig,
     updateWorkspaceSettings,
+    checkForUpdates,
+    applyUpdate,
   } = useLanWorkspace();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('files');
@@ -72,6 +77,8 @@ export default function App() {
     undefined
   );
   const [windowDragging, setWindowDragging] = useState(false);
+  const [dismissedUpdateCommit, setDismissedUpdateCommit] = useState<string | null>(null);
+  const [updateActionError, setUpdateActionError] = useState<string | null>(null);
   const headerUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleBrowserPrint = async (file: SharedFile) => {
@@ -171,9 +178,32 @@ export default function App() {
     {
       id: 'docs',
       label: 'Setup & Docs',
+      count: updateStatus?.updateAvailable ? 1 : undefined,
       icon: <BookOpen className="w-4 h-4 shrink-0" />,
     },
   ];
+
+  const isUpdatingNow =
+    updateStatus?.state === 'pulling' ||
+    updateStatus?.state === 'installing' ||
+    updateStatus?.state === 'building' ||
+    updateStatus?.state === 'restarting';
+
+  const showUpdateNotification =
+    Boolean(updateStatus?.updateAvailable) &&
+    dismissedUpdateCommit !== updateStatus?.latestCommit &&
+    !isUpdatingNow;
+
+  const triggerUpdateNow = async () => {
+    setUpdateActionError(null);
+    try {
+      await applyUpdate();
+    } catch (err) {
+      setUpdateActionError(
+        err instanceof Error ? err.message : 'Failed to apply GitHub update.'
+      );
+    }
+  };
 
   const openPrintForFile = (file: SharedFile) => {
     setPrintTargetFileId(file.id);
@@ -399,6 +429,95 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {isUpdatingNow && updateStatus && (
+            <div
+              role="status"
+              className="px-4 py-3.5 bg-[#0D182E] border border-blue-500/60 rounded-xl flex items-center justify-between gap-4 text-sm text-slate-100"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <RefreshCw className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-50">
+                    Updating LocalBridge LAN from GitHub
+                  </div>
+                  <div className="text-xs text-slate-300 truncate">
+                    {updateStatus.detail}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {showUpdateNotification && updateStatus && (
+            <div
+              role="status"
+              className="px-4 py-3.5 bg-[#0D182E] border border-blue-500/60 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm"
+            >
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <ArrowDownToLine className="w-4 h-4 text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-50 flex flex-wrap items-center gap-2">
+                    <span>App Update Available from GitHub</span>
+                    {updateStatus.latestCommit && (
+                      <span className="text-xs font-mono tabular-nums text-blue-300">
+                        commit {updateStatus.latestCommit}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-300 truncate mt-0.5">
+                    {updateStatus.latestMessage || updateStatus.detail}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {updateStatus.canAutoUpdate ? (
+                  <button
+                    type="button"
+                    onClick={() => void triggerUpdateNow()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Update &amp; Restart</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('docs')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <span>View Update Details</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDismissedUpdateCommit(updateStatus.latestCommit || 'dismissed')
+                  }
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+
+          {updateActionError && (
+            <div
+              role="alert"
+              className="px-4 py-3 bg-red-950/60 border border-red-900/70 rounded-xl flex items-center justify-between gap-3 text-sm text-red-200"
+            >
+              <span>{updateActionError}</span>
+              <button
+                type="button"
+                onClick={() => setUpdateActionError(null)}
+                className="text-xs font-medium underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {connectionState === 'reconnecting' && (
             <div
               role="status"
@@ -407,8 +526,9 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <Wifi className="w-4 h-4 shrink-0 text-amber-400" />
                 <span>
-                  Local network connection interrupted. Automatically reconnecting and
-                  resyncing workspace...
+                  {isUpdatingNow || updateStatus?.state === 'restarting'
+                    ? 'Server is restarting after update. Reconnecting automatically...'
+                    : 'Local network connection interrupted. Automatically reconnecting and resyncing workspace...'}
                 </span>
               </div>
             </div>
@@ -489,6 +609,10 @@ export default function App() {
           {activeTab === 'docs' && (
             <SetupDocsView
               networkInterfaces={networkInterfaces}
+              updateStatus={updateStatus}
+              pinRequired={security?.pinRequired ?? false}
+              onCheckForUpdates={checkForUpdates}
+              onApplyUpdate={applyUpdate}
               onDownloadInstaller={downloadInstaller}
               onDownloadUserGuide={downloadUserGuide}
             />

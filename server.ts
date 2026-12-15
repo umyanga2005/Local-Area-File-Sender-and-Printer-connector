@@ -8,6 +8,7 @@ import express from 'express';
 import multer from 'multer';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
+  AppUpdateStatus,
   ConnectedDevice,
   PrintJob,
   PrinterTarget,
@@ -19,6 +20,11 @@ import type {
 } from './src/types.ts';
 import { generatePrintAgentScript } from './server/agentTemplate.ts';
 import { getLanInterfaces, normalizeClientIp } from './server/network.ts';
+import {
+  applyGitHubUpdate,
+  checkForGitHubUpdates,
+  getCurrentUpdateStatus,
+} from './server/updater.ts';
 import {
   discoverOsPrinters,
   dispatchHostOsPrint,
@@ -152,14 +158,28 @@ async function buildSnapshot(authenticated: boolean): Promise<WorkspaceSnapshot>
     osSpoolerAvailable,
     osSpoolerMessage,
     security: getSecurityStatus(authenticated),
+    updateStatus: getCurrentUpdateStatus(),
   };
+}
+
+function safeWsSend(ws: WebSocket, encoded: string): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(encoded, (err) => {
+      if (err) {
+        // Ignore transient write errors on closing sockets
+      }
+    });
+  } catch {
+    // Ignore synchronous socket write errors
+  }
 }
 
 function broadcast(msg: WsServerMessage): void {
   const encoded = JSON.stringify(msg);
   for (const s of sessions.values()) {
-    if (s.authenticated && s.ws.readyState === WebSocket.OPEN) {
-      s.ws.send(encoded);
+    if (s.authenticated) {
+      safeWsSend(s.ws, encoded);
     }
   }
 }
@@ -961,6 +981,83 @@ async function startServer(): Promise<void> {
     res.sendFile(guidePath);
   });
 
+  const broadcastUpdateStatus = (status: AppUpdateStatus) => {
+    broadcast({ type: 'update:status', status });
+  };
+
+  let httpServer: http.Server | null = null;
+  let wss: WebSocketServer | null = null;
+  let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+  let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
+
+  // System update routes (GitHub connected, LAN PIN guarded when enabled)
+  app.get('/api/system/update-status', requireAuth, (_req, res) => {
+    res.json({ status: getCurrentUpdateStatus() });
+  });
+
+  app.post('/api/system/check-update', requireAuth, async (_req, res) => {
+    const status = await checkForGitHubUpdates(broadcastUpdateStatus);
+    res.json({ status });
+  });
+
+  app.post('/api/system/apply-update', requireAuth, (_req, res) => {
+    const current = getCurrentUpdateStatus();
+    if (!current.canAutoUpdate) {
+      res.status(400).json({
+        error:
+          'Auto-update requires a git clone of the repository (.git folder not found in this directory).',
+      });
+      return;
+    }
+    if (
+      current.state === 'pulling' ||
+      current.state === 'installing' ||
+      current.state === 'building' ||
+      current.state === 'restarting'
+    ) {
+      res.status(409).json({ error: 'An update is already in progress.' });
+      return;
+    }
+
+    res.status(202).json({ ok: true, status: current });
+
+    void applyGitHubUpdate(broadcastUpdateStatus, async () => {
+      if (heartbeatInterval) clearInterval(heartbeatInterval);
+      if (updateCheckInterval) clearInterval(updateCheckInterval);
+      for (const s of sessions.values()) {
+        try {
+          s.ws.close(1012, 'Server restarting after update');
+        } catch {
+          // ignore
+        }
+      }
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        const timer = setTimeout(done, 1500);
+        try {
+          wss?.close();
+          if (httpServer) {
+            httpServer.close(() => {
+              clearTimeout(timer);
+              done();
+            });
+            if (typeof httpServer.closeAllConnections === 'function') {
+              httpServer.closeAllConnections();
+            }
+          } else {
+            clearTimeout(timer);
+            done();
+          }
+        } catch {
+          clearTimeout(timer);
+          done();
+        }
+      });
+    }).catch((err) => {
+      console.error('Auto-update error:', err);
+    });
+  });
+
   // Vite dev middleware or static production build
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
@@ -979,10 +1076,14 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   }
 
-  const httpServer = http.createServer(app);
+  httpServer = http.createServer(app);
   httpServer.requestTimeout = 0;
   httpServer.headersTimeout = 120_000;
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+
+  wss.on('error', (err) => {
+    console.warn('WebSocket server warning:', err.message);
+  });
 
   wss.on('connection', (ws, req) => {
     const clientId = crypto.randomUUID();
@@ -1004,6 +1105,18 @@ async function startServer(): Promise<void> {
     };
 
     sessions.set(clientId, session);
+
+    ws.on('error', (err) => {
+      console.warn(
+        `WebSocket client error (${session.deviceName} / ${ipAddress}):`,
+        err.message
+      );
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    });
 
     ws.on('pong', () => {
       session.isAlive = true;
@@ -1173,28 +1286,54 @@ async function startServer(): Promise<void> {
   });
 
   // Keep-alive heartbeat every 15s to detect stale LAN sockets cleanly
-  const heartbeatInterval = setInterval(() => {
+  heartbeatInterval = setInterval(() => {
     for (const [id, session] of sessions.entries()) {
       if (!session.isAlive) {
-        session.ws.terminate();
+        try {
+          session.ws.terminate();
+        } catch {
+          // ignore
+        }
         sessions.delete(id);
         continue;
       }
       session.isAlive = false;
       if (session.ws.readyState === WebSocket.OPEN) {
-        session.ws.ping();
+        try {
+          session.ws.ping();
+        } catch {
+          // ignore
+        }
       }
     }
   }, 15_000);
 
+  // Automatic periodic GitHub update check (5s after boot, then every 15 minutes)
+  const initialUpdateTimer = setTimeout(() => {
+    void checkForGitHubUpdates(broadcastUpdateStatus);
+  }, 5_000);
+  updateCheckInterval = setInterval(() => {
+    void checkForGitHubUpdates(broadcastUpdateStatus);
+  }, 15 * 60_000);
+
   httpServer.on('close', () => {
-    clearInterval(heartbeatInterval);
+    if (heartbeatInterval) clearInterval(heartbeatInterval);
+    clearTimeout(initialUpdateTimer);
+    if (updateCheckInterval) clearInterval(updateCheckInterval);
   });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('uncaughtException', (err) => {
+  console.error('Recovered from uncaught exception:', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Recovered from unhandled rejection:', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start LocalBridge LAN:', err);

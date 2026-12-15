@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AppUpdateStatus,
   ConnectedDevice,
   PrintJob,
   PrinterTarget,
@@ -40,6 +41,7 @@ export function useLanWorkspace() {
   const [deviceName, setDeviceNameState] = useState<string>(() => getOrCreateDeviceName());
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot | null>(null);
   const [security, setSecurity] = useState<SecurityStatus | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -75,8 +77,9 @@ export function useLanWorkspace() {
         return false;
       }
       return true;
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : 'Server unreachable.');
+    } catch {
+      // Transient LAN / restart interruptions are handled automatically by reconnecting state
+      setConnectionState((prev) => (prev === 'locked' ? 'locked' : 'reconnecting'));
       return false;
     }
   }, [authHeaders]);
@@ -148,6 +151,9 @@ export function useLanWorkspace() {
       if (msg.type === 'snapshot') {
         setSnapshot(msg.data);
         setSecurity(msg.data.security);
+        if (msg.data.updateStatus) {
+          setUpdateStatus(msg.data.updateStatus);
+        }
         setConnectionState('connected');
         setBannerError(null);
         return;
@@ -203,6 +209,12 @@ export function useLanWorkspace() {
       if (msg.type === 'security:updated') {
         setSecurity(msg.security);
         setSnapshot((prev) => (prev ? { ...prev, security: msg.security } : prev));
+        return;
+      }
+
+      if (msg.type === 'update:status') {
+        setUpdateStatus(msg.status);
+        setSnapshot((prev) => (prev ? { ...prev, updateStatus: msg.status } : prev));
       }
     };
 
@@ -214,26 +226,38 @@ export function useLanWorkspace() {
       if (unmountedRef.current) return;
 
       setConnectionState((prev) => (prev === 'locked' ? 'locked' : 'reconnecting'));
-      const attempt = Math.min(reconnectAttemptRef.current + 1, 5);
-      reconnectAttemptRef.current = attempt;
-      const delayMs = Math.min(1000 * Math.pow(1.6, attempt - 1), 8000);
-      reconnectTimerRef.current = window.setTimeout(async () => {
-        const canConnect = await fetchSecurityAndBootstrap();
-        if (canConnect) {
-          connectSocket();
-        }
-      }, delayMs);
+      const scheduleReconnect = () => {
+        const attempt = Math.min(reconnectAttemptRef.current + 1, 5);
+        reconnectAttemptRef.current = attempt;
+        const delayMs = Math.min(1000 * Math.pow(1.6, attempt - 1), 5000);
+        reconnectTimerRef.current = window.setTimeout(async () => {
+          if (unmountedRef.current) return;
+          const canConnect = await fetchSecurityAndBootstrap();
+          if (canConnect) {
+            connectSocket();
+          } else if (wsRef.current === ws) {
+            scheduleReconnect();
+          }
+        }, delayMs);
+      };
+      scheduleReconnect();
     };
   }, [fetchSecurityAndBootstrap]);
 
   useEffect(() => {
     unmountedRef.current = false;
-    void (async () => {
+    const bootstrapWithRetry = async () => {
+      if (unmountedRef.current) return;
       const ok = await fetchSecurityAndBootstrap();
       if (ok) {
         connectSocket();
+      } else {
+        reconnectTimerRef.current = window.setTimeout(() => {
+          void bootstrapWithRetry();
+        }, 2500);
       }
-    })();
+    };
+    void bootstrapWithRetry();
 
     const onOnline = () => {
       void fetchSecurityAndBootstrap().then((ok) => {
@@ -822,6 +846,33 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const checkForUpdates = useCallback(async () => {
+    const res = await fetch('/api/system/check-update', {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = (await res.json()) as { status?: AppUpdateStatus; error?: string };
+    if (!res.ok) throw new Error(data.error || 'Could not check GitHub for updates.');
+    if (data.status) setUpdateStatus(data.status);
+    return data.status;
+  }, [authHeaders]);
+
+  const applyUpdate = useCallback(async () => {
+    const res = await fetch('/api/system/apply-update', {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      status?: AppUpdateStatus;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not start automatic update.');
+    }
+    if (data.status) setUpdateStatus(data.status);
+  }, [authHeaders]);
+
   return {
     connectionState,
     latencyMs,
@@ -829,6 +880,7 @@ export function useLanWorkspace() {
     renameDevice,
     snapshot,
     security,
+    updateStatus,
     uploads,
     bannerError,
     clearBannerError: () => setBannerError(null),
@@ -851,5 +903,7 @@ export function useLanWorkspace() {
     downloadUserGuide,
     updatePinConfig,
     updateWorkspaceSettings,
+    checkForUpdates,
+    applyUpdate,
   };
 }

@@ -18,6 +18,7 @@ import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -34,19 +35,67 @@ function parseArgs(argv) {
 
 const config = parseArgs(process.argv);
 
+const WINDOWS_DISCOVER_PS = [
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  '$ErrorActionPreference = "SilentlyContinue"',
+  '$map = @{}',
+  'function Add-Entry($name, $driver, $port, $offline, $busy, $isDef) {',
+  '  if ([string]::IsNullOrWhiteSpace($name)) { return }',
+  '  $clean = $name.Trim()',
+  '  $key = $clean.ToLowerInvariant()',
+  '  if (-not $map.ContainsKey($key)) {',
+  '    $map[$key] = [PSCustomObject]@{',
+  '      Name = $clean',
+  '      DriverName = if ($driver) { [string]$driver } else { "" }',
+  '      PortName = if ($port) { [string]$port } else { "" }',
+  '      Offline = [bool]$offline',
+  '      Busy = [bool]$busy',
+  '      Default = [bool]$isDef',
+  '    }',
+  '  } else {',
+  '    $e = $map[$key]',
+  '    if (-not $e.DriverName -and $driver) { $e.DriverName = [string]$driver }',
+  '    if (-not $e.PortName -and $port) { $e.PortName = [string]$port }',
+  '    if ($isDef) { $e.Default = $true }',
+  '  }',
+  '}',
+  'try {',
+  '  $wmi = Get-CimInstance -ClassName Win32_Printer',
+  '  if (-not $wmi) { $wmi = Get-WmiObject -Class Win32_Printer }',
+  '  foreach ($p in $wmi) {',
+  '    $isOff = [bool]$p.WorkOffline -or ($p.PrinterStatus -eq 7) -or (($p.PrinterState -band 128) -ne 0)',
+  '    $isBusy = ($p.PrinterStatus -eq 4) -or ($p.PrinterStatus -eq 5)',
+  '    Add-Entry $p.Name $p.DriverName $p.PortName $isOff $isBusy $p.Default',
+  '  }',
+  '} catch {}',
+  'try {',
+  '  foreach ($p in (Get-Printer)) {',
+  '    $st = ([string]$p.PrinterStatus).ToLowerInvariant()',
+  '    $isOff = ($st -eq "offline") -or ($p.PrinterStatus -eq 7)',
+  '    $isBusy = ($st -eq "printing") -or ($p.PrinterStatus -eq 4)',
+  '    Add-Entry $p.Name $p.DriverName $p.PortName $isOff $isBusy $p.Default',
+  '  }',
+  '} catch {}',
+  'try {',
+  '  Add-Type -AssemblyName System.Drawing',
+  '  $defName = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName',
+  '  foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {',
+  '    Add-Entry $n "Windows Driver" "" $false $false ($n -eq $defName)',
+  '  }',
+  '} catch {}',
+  '$list = @($map.Values)',
+  'if ($list.Count -eq 0) { "[]" } else { ConvertTo-Json -InputObject $list -Compress }',
+].join('\\n');
+
 async function discoverLocalDriverPrinters() {
   const hostName = config.name || os.hostname();
   if (process.platform === 'win32') {
     try {
+      const encoded = Buffer.from(WINDOWS_DISCOVER_PS, 'utf16le').toString('base64');
       const { stdout } = await execFileAsync(
         'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          'Get-Printer | Select-Object Name,DriverName,PortName,PrinterStatus,Default | ConvertTo-Json -Compress',
-        ],
-        { timeout: 6000 }
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+        { timeout: 12_000, maxBuffer: 2 * 1024 * 1024 }
       );
       const raw = stdout.trim();
       if (!raw) return [];
@@ -59,16 +108,17 @@ async function discoverLocalDriverPrinters() {
           osDriverName: String(r.Name).trim(),
           driverDetail: [r.DriverName, r.PortName].filter(Boolean).join(' · ') || 'Windows Driver',
           hostMachineName: hostName,
-          status: String(r.PrinterStatus || '').toLowerCase() === 'offline' || r.PrinterStatus === 7 ? 'offline' : 'ready',
+          status: r.Offline ? 'offline' : r.Busy ? 'busy' : 'ready',
           isDefault: Boolean(r.Default),
         }));
-    } catch {
+    } catch (err) {
+      console.error('Windows printer scan warning:', err?.message || err);
       return [];
     }
   }
 
   try {
-    const { stdout } = await execFileAsync('lpstat', ['-p', '-d'], { timeout: 4000 });
+    const { stdout } = await execFileAsync('lpstat', ['-p', '-d'], { timeout: 5000 });
     const lines = stdout.split(/\\r?\\n/);
     let defName = '';
     const list = [];
@@ -84,7 +134,7 @@ async function discoverLocalDriverPrinters() {
           osDriverName: name,
           driverDetail: 'CUPS · ' + detail,
           hostMachineName: hostName,
-          status: /disabled|offline/i.test(detail) ? 'offline' : 'ready',
+          status: /disabled|offline/i.test(detail) ? 'offline' : /printing|processing/i.test(detail) ? 'busy' : 'ready',
           isDefault: false,
         });
       }
@@ -108,25 +158,50 @@ async function printLocalFile(filePath, job) {
       '$file = $env:LB_PRINT_FILE',
       '$printer = $env:LB_PRINT_PRINTER',
       '$copies = [int]$env:LB_PRINT_COPIES',
+      '$landscape = ($env:LB_PRINT_ORIENTATION -eq "landscape")',
+      '$ext = [System.IO.Path]::GetExtension($file).ToLowerInvariant()',
       'for ($i = 0; $i -lt $copies; $i++) {',
-      '  $ext = [System.IO.Path]::GetExtension($file).ToLowerInvariant()',
       '  if ($ext -in @(".txt", ".log", ".csv", ".md", ".json", ".xml")) {',
       '    Get-Content -Raw -Path $file | Out-Printer -Name $printer',
+      '  } elseif ($ext -in @(".png", ".jpg", ".jpeg", ".bmp", ".gif")) {',
+      '    Add-Type -AssemblyName System.Drawing',
+      '    $img = [System.Drawing.Image]::FromFile($file)',
+      '    $doc = New-Object System.Drawing.Printing.PrintDocument',
+      '    $doc.PrinterSettings.PrinterName = $printer',
+      '    $doc.DefaultPageSettings.Landscape = $landscape',
+      '    $doc.add_PrintPage({ param($s, $e)',
+      '      $bounds = $e.MarginBounds',
+      '      $ratio = [Math]::Min($bounds.Width / $img.Width, $bounds.Height / $img.Height)',
+      '      $w = [int]($img.Width * $ratio)',
+      '      $h = [int]($img.Height * $ratio)',
+      '      $e.Graphics.DrawImage($img, $bounds.Left, $bounds.Top, $w, $h)',
+      '      $e.HasMorePages = $false',
+      '    })',
+      '    try { $doc.Print() } finally { $img.Dispose(); $doc.Dispose() }',
       '  } else {',
-      '    Start-Process -FilePath $file -Verb PrintTo -ArgumentList $printer -WindowStyle Hidden -Wait',
+      '    $psi = New-Object System.Diagnostics.ProcessStartInfo',
+      '    $psi.FileName = $file',
+      '    $psi.Verb = "PrintTo"',
+      '    $psi.Arguments = "\\"" + $printer + "\\""',
+      '    $psi.UseShellExecute = $true',
+      '    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden',
+      '    $proc = [System.Diagnostics.Process]::Start($psi)',
+      '    if ($proc) { $proc.WaitForExit(20000) | Out-Null }',
       '  }',
       '}',
-    ].join('; ');
+    ].join('\\n');
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     await execFileAsync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
       {
-        timeout: 30_000,
+        timeout: 45_000,
         env: {
           ...process.env,
           LB_PRINT_FILE: filePath,
           LB_PRINT_PRINTER: driverName,
           LB_PRINT_COPIES: String(copies),
+          LB_PRINT_ORIENTATION: job.orientation === 'landscape' ? 'landscape' : 'portrait',
         },
       }
     );
@@ -167,25 +242,25 @@ function downloadFileToTemp(urlString, fileName) {
   });
 }
 
-// Minimal RFC 6455 WebSocket client over built-in net.Socket
-function createWsFrame(text) {
-  const payload = Buffer.from(text, 'utf8');
+// Strict RFC 6455 WebSocket frame builder (every client->server frame MUST be masked)
+function createWsFrame(opcode, data) {
+  const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data || ''), 'utf8');
   const mask = crypto.randomBytes(4);
   let header;
   if (payload.length < 126) {
     header = Buffer.alloc(6);
-    header[0] = 0x81;
+    header[0] = 0x80 | (opcode & 0x0f);
     header[1] = 0x80 | payload.length;
     mask.copy(header, 2);
   } else if (payload.length < 65536) {
     header = Buffer.alloc(8);
-    header[0] = 0x81;
+    header[0] = 0x80 | (opcode & 0x0f);
     header[1] = 0x80 | 126;
     header.writeUInt16BE(payload.length, 2);
     mask.copy(header, 4);
   } else {
     header = Buffer.alloc(14);
-    header[0] = 0x81;
+    header[0] = 0x80 | (opcode & 0x0f);
     header[1] = 0x80 | 127;
     header.writeBigUInt64BE(BigInt(payload.length), 2);
     mask.copy(header, 10);
@@ -199,18 +274,47 @@ function createWsFrame(text) {
 
 function connectAgent() {
   const baseUrl = new URL(config.server);
-  const port = Number(baseUrl.port) || (baseUrl.protocol === 'https:' ? 443 : 80);
+  const isTls = baseUrl.protocol === 'https:';
+  const port = Number(baseUrl.port) || (isTls ? 443 : 80);
   const wsKey = crypto.randomBytes(16).toString('base64');
-  const socket = net.createConnection({ host: baseUrl.hostname, port });
+  const socket = isTls
+    ? tls.connect({ host: baseUrl.hostname, port, servername: baseUrl.hostname })
+    : net.createConnection({ host: baseUrl.hostname, port });
+
   let handshakeDone = false;
   let rxBuffer = Buffer.alloc(0);
   let printerTimer = null;
+  let pingTimer = null;
+  let reconnectScheduled = false;
+  let lastPrinterSignature = '';
 
-  const sendJson = (obj) => {
-    if (!socket.destroyed) socket.write(createWsFrame(JSON.stringify(obj)));
+  const safeWriteFrame = (opcode, data) => {
+    if (!socket.destroyed && socket.writable) {
+      try {
+        socket.write(createWsFrame(opcode, data));
+      } catch {
+        // socket closing
+      }
+    }
   };
 
-  socket.on('connect', () => {
+  const sendJson = (obj) => {
+    safeWriteFrame(0x01, JSON.stringify(obj));
+  };
+
+  const logPrinters = (list) => {
+    const sig = list.map((p) => p.name + ':' + p.status).join('|');
+    if (sig !== lastPrinterSignature) {
+      lastPrinterSignature = sig;
+      console.log('Sharing', list.length, 'local driver printer(s):');
+      for (const p of list) {
+        console.log('  -', p.name, '[' + p.status + ']', '(' + p.driverDetail + ')');
+      }
+    }
+  };
+
+  const onConnectEvent = isTls ? 'secureConnect' : 'connect';
+  socket.on(onConnectEvent, () => {
     const req = [
       'GET /ws HTTP/1.1',
       'Host: ' + baseUrl.host,
@@ -238,7 +342,9 @@ function connectAgent() {
       }
       handshakeDone = true;
       const printers = await discoverLocalDriverPrinters();
-      console.log('Connected to', config.server, '— sharing', printers.length, 'local driver printer(s).');
+      console.log('Connected to', config.server);
+      logPrinters(printers);
+
       sendJson({
         type: 'bridge:hello',
         deviceName: config.name,
@@ -246,10 +352,16 @@ function connectAgent() {
         token: config.token || undefined,
         printers,
       });
+
       printerTimer = setInterval(async () => {
         const updated = await discoverLocalDriverPrinters();
+        logPrinters(updated);
         sendJson({ type: 'bridge:printers', printers: updated });
       }, 15_000);
+
+      pingTimer = setInterval(() => {
+        sendJson({ type: 'ping', ts: Date.now() });
+      }, 12_000);
     }
 
     while (rxBuffer.length >= 2) {
@@ -268,20 +380,29 @@ function connectAgent() {
       }
       const total = offset + (masked ? 4 : 0) + len;
       if (rxBuffer.length < total) break;
-      const payload = rxBuffer.subarray(offset + (masked ? 4 : 0), total);
+
+      let payload = rxBuffer.subarray(offset + (masked ? 4 : 0), total);
+      if (masked) {
+        const maskKey = rxBuffer.subarray(offset, offset + 4);
+        const unmasked = Buffer.alloc(payload.length);
+        for (let i = 0; i < payload.length; i++) {
+          unmasked[i] = payload[i] ^ maskKey[i % 4];
+        }
+        payload = unmasked;
+      }
       rxBuffer = rxBuffer.subarray(total);
 
       if (opcode === 0x08) {
+        safeWriteFrame(0x08, payload.subarray(0, 2));
         socket.end();
         break;
       }
       if (opcode === 0x09) {
-        // Respond to ping with pong
-        const pong = Buffer.alloc(2 + payload.length);
-        pong[0] = 0x8a;
-        pong[1] = payload.length;
-        payload.copy(pong, 2);
-        socket.write(pong);
+        // Respond to server PING with a valid RFC 6455 MASKED PONG
+        safeWriteFrame(0x0a, payload);
+        continue;
+      }
+      if (opcode === 0x0a) {
         continue;
       }
       if (opcode === 0x01) {
@@ -289,17 +410,32 @@ function connectAgent() {
           const msg = JSON.parse(payload.toString('utf8'));
           if (msg.type === 'bridge:print_job') {
             console.log('Receiving print job:', msg.fileName, '->', msg.osDriverName);
-            sendJson({ type: 'bridge:job_status', jobId: msg.jobId, status: 'spooling', detail: 'Downloading file from LAN hub...' });
+            sendJson({
+              type: 'bridge:job_status',
+              jobId: msg.jobId,
+              status: 'spooling',
+              detail: 'Downloading file from LAN hub...',
+            });
             let tempFile = '';
             try {
               const targetUrl = new URL(msg.downloadPath, config.server).toString();
               tempFile = await downloadFileToTemp(targetUrl, msg.fileName);
               const detail = await printLocalFile(tempFile, msg);
               console.log('Printed:', msg.fileName);
-              sendJson({ type: 'bridge:job_status', jobId: msg.jobId, status: 'completed', detail });
+              sendJson({
+                type: 'bridge:job_status',
+                jobId: msg.jobId,
+                status: 'completed',
+                detail,
+              });
             } catch (err) {
               console.error('Print error:', err.message);
-              sendJson({ type: 'bridge:job_status', jobId: msg.jobId, status: 'failed', detail: err.message });
+              sendJson({
+                type: 'bridge:job_status',
+                jobId: msg.jobId,
+                status: 'failed',
+                detail: err.message,
+              });
             } finally {
               if (tempFile) fs.promises.unlink(tempFile).catch(() => {});
             }
@@ -314,7 +450,16 @@ function connectAgent() {
   });
 
   const cleanupAndRetry = () => {
-    if (printerTimer) clearInterval(printerTimer);
+    if (printerTimer) {
+      clearInterval(printerTimer);
+      printerTimer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    if (reconnectScheduled) return;
+    reconnectScheduled = true;
     console.log('Disconnected. Reconnecting in 3s...');
     setTimeout(connectAgent, 3000);
   };
@@ -322,6 +467,7 @@ function connectAgent() {
   socket.on('close', cleanupAndRetry);
   socket.on('error', (err) => {
     console.error('Socket error:', err.message);
+    cleanupAndRetry();
   });
 }
 

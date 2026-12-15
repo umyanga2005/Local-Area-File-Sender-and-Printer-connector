@@ -97,6 +97,31 @@ export interface SecurityStatus {
   maxFileSizeMb: number;
 }
 
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'update-available'
+  | 'pulling'
+  | 'installing'
+  | 'building'
+  | 'restarting'
+  | 'offline'
+  | 'error';
+
+export interface AppUpdateStatus {
+  state: UpdateState;
+  repoUrl: string;
+  currentCommit: string | null;
+  latestCommit: string | null;
+  latestMessage: string | null;
+  latestDate: string | null;
+  checkedAt: string | null;
+  updateAvailable: boolean;
+  canAutoUpdate: boolean;
+  detail: string;
+}
+
 export interface WorkspaceSnapshot {
   files: SharedFile[];
   devices: ConnectedDevice[];
@@ -108,6 +133,7 @@ export interface WorkspaceSnapshot {
   osSpoolerAvailable: boolean;
   osSpoolerMessage: string;
   security: SecurityStatus;
+  updateStatus?: AppUpdateStatus;
 }
 
 export type WsClientMessage =
@@ -138,4 +164,5 @@ export type WsServerMessage =
   | { type: 'printers:updated'; printers: PrinterTarget[] }
   | { type: 'print:updated'; job: PrintJob }
   | { type: 'security:updated'; security: SecurityStatus }
+  | { type: 'update:status'; status: AppUpdateStatus }
   | { type: 'error'; message: string };

@@ -1,18 +1,25 @@
 import React, { useState } from 'react';
 import {
+  ArrowDownToLine,
   BookOpen,
   Check,
   Copy,
   Download,
+  GitBranch,
   Laptop,
   Monitor,
   Network,
+  RefreshCw,
   Terminal,
 } from 'lucide-react';
-import type { NetworkInterfaceInfo } from '../types.ts';
+import type { AppUpdateStatus, NetworkInterfaceInfo } from '../types.ts';
 
 interface SetupDocsViewProps {
   networkInterfaces: NetworkInterfaceInfo[];
+  updateStatus: AppUpdateStatus | null;
+  pinRequired: boolean;
+  onCheckForUpdates: () => Promise<AppUpdateStatus | undefined>;
+  onApplyUpdate: () => Promise<void>;
   onDownloadInstaller: (os: 'linux' | 'macos' | 'windows') => Promise<void>;
   onDownloadUserGuide: () => Promise<void>;
 }
@@ -75,11 +82,17 @@ const OS_META: Record<
 
 export function SetupDocsView({
   networkInterfaces,
+  updateStatus,
+  pinRequired,
+  onCheckForUpdates,
+  onApplyUpdate,
   onDownloadInstaller,
   onDownloadUserGuide,
 }: SetupDocsViewProps) {
   const [selectedOs, setSelectedOs] = useState<OsTarget>('linux');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [startingUpdate, setStartingUpdate] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const info = OS_META[selectedOs];
@@ -114,6 +127,37 @@ export function SetupDocsView({
       setError(err instanceof Error ? err.message : 'Could not download User Guide.');
     }
   };
+
+  const handleCheckUpdates = async () => {
+    setError(null);
+    setCheckingUpdate(true);
+    try {
+      await onCheckForUpdates();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check GitHub updates.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setError(null);
+    setStartingUpdate(true);
+    try {
+      await onApplyUpdate();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to apply update.');
+    } finally {
+      setStartingUpdate(false);
+    }
+  };
+
+  const isBusyUpdating =
+    startingUpdate ||
+    updateStatus?.state === 'pulling' ||
+    updateStatus?.state === 'installing' ||
+    updateStatus?.state === 'building' ||
+    updateStatus?.state === 'restarting';
 
   return (
     <div className="space-y-6">
@@ -151,6 +195,76 @@ export function SetupDocsView({
           {error}
         </div>
       )}
+
+      {/* GitHub Update & Auto-Restart Card */}
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-blue-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-50">
+                GitHub Software Updates &amp; Auto-Restart
+              </h3>
+            </div>
+            <p className="text-xs text-slate-400">
+              Connected to{' '}
+              <span className="font-mono text-slate-300">
+                github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector
+              </span>
+              {pinRequired ? ' · Protected by LAN PIN' : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={checkingUpdate || isBusyUpdating}
+              onClick={() => void handleCheckUpdates()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
+              />
+              <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+            </button>
+
+            {updateStatus?.updateAvailable && updateStatus.canAutoUpdate && (
+              <button
+                type="button"
+                disabled={isBusyUpdating}
+                onClick={() => void handleApplyUpdate()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
+                <span>{isBusyUpdating ? 'Updating...' : 'Update & Restart'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-[#081020] border border-[#1E3054] rounded-lg p-4 text-xs">
+          <div>
+            <div className="text-slate-400">Status</div>
+            <div className="text-slate-100 font-medium mt-0.5">
+              {updateStatus?.detail || 'Automatic check runs every 15 minutes.'}
+            </div>
+          </div>
+          <div>
+            <div className="text-slate-400">Version (Local · GitHub)</div>
+            <div className="font-mono tabular-nums text-slate-200 mt-0.5">
+              {updateStatus?.currentCommit || 'n/a'} · {updateStatus?.latestCommit || 'n/a'}
+            </div>
+          </div>
+          <div>
+            <div className="text-slate-400">Last Checked</div>
+            <div className="text-slate-200 tabular-nums mt-0.5">
+              {updateStatus?.checkedAt
+                ? new Date(updateStatus.checkedAt).toLocaleTimeString()
+                : 'Pending'}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Three OS One-Click Installer Selector */}
       <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 space-y-5">
