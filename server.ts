@@ -24,6 +24,7 @@ import {
   applyGitHubUpdate,
   checkForGitHubUpdates,
   getCurrentUpdateStatus,
+  type TokenProvider,
 } from './server/updater.ts';
 import {
   discoverOsPrinters,
@@ -162,6 +163,10 @@ function buildHostSharesWithStatus() {
   }));
 }
 
+const githubTokenProvider: TokenProvider = {
+  getSavedToken: () => state.security.githubToken,
+};
+
 async function buildSnapshot(authenticated: boolean): Promise<WorkspaceSnapshot> {
   const networkInterfaces = await getLanInterfaces(PORT);
   return {
@@ -176,7 +181,7 @@ async function buildSnapshot(authenticated: boolean): Promise<WorkspaceSnapshot>
     osSpoolerAvailable,
     osSpoolerMessage,
     security: getSecurityStatus(authenticated),
-    updateStatus: getCurrentUpdateStatus(),
+    updateStatus: getCurrentUpdateStatus(githubTokenProvider),
   };
 }
 
@@ -1194,16 +1199,38 @@ async function startServer(): Promise<void> {
 
   // System update routes (GitHub connected, LAN PIN guarded when enabled)
   app.get('/api/system/update-status', requireAuth, (_req, res) => {
-    res.json({ status: getCurrentUpdateStatus() });
+    res.json({ status: getCurrentUpdateStatus(githubTokenProvider) });
   });
 
   app.post('/api/system/check-update', requireAuth, async (_req, res) => {
-    const status = await checkForGitHubUpdates(broadcastUpdateStatus);
+    const status = await checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
+    res.json({ status });
+  });
+
+  app.post('/api/system/github-token', requireAuth, async (req, res) => {
+    const envToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+    if (envToken) {
+      res.status(400).json({
+        error: 'GitHub token is managed by GITHUB_TOKEN environment variable on the host.',
+      });
+      return;
+    }
+
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (token.length > 512) {
+      res.status(400).json({ error: 'Token is unexpectedly long.' });
+      return;
+    }
+
+    state.security.githubToken = token || undefined;
+    saveState(state);
+
+    const status = await checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
     res.json({ status });
   });
 
   app.post('/api/system/apply-update', requireAuth, (_req, res) => {
-    const current = getCurrentUpdateStatus();
+    const current = getCurrentUpdateStatus(githubTokenProvider);
     if (!current.canAutoUpdate) {
       res.status(400).json({
         error:
@@ -1223,40 +1250,52 @@ async function startServer(): Promise<void> {
 
     res.status(202).json({ ok: true, status: current });
 
-    void applyGitHubUpdate(broadcastUpdateStatus, async () => {
-      if (heartbeatInterval) clearInterval(heartbeatInterval);
-      if (updateCheckInterval) clearInterval(updateCheckInterval);
-      for (const s of sessions.values()) {
-        try {
-          s.ws.close(1012, 'Server restarting after update');
-        } catch {
-          // ignore
+    void applyGitHubUpdate(
+      broadcastUpdateStatus,
+      async () => {
+        if (heartbeatInterval) clearInterval(heartbeatInterval);
+        if (updateCheckInterval) clearInterval(updateCheckInterval);
+        for (const s of sessions.values()) {
+          try {
+            s.ws.close(1012, 'Server restarting after update');
+          } catch {
+            // ignore
+          }
         }
-      }
-      await new Promise<void>((resolve) => {
-        const done = () => resolve();
-        const timer = setTimeout(done, 1500);
-        try {
-          wss?.close();
-          if (httpServer) {
-            httpServer.close(() => {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          const timer = setTimeout(done, 1500);
+          try {
+            wss?.close();
+            if (httpServer) {
+              httpServer.close(() => {
+                clearTimeout(timer);
+                done();
+              });
+              if (typeof httpServer.closeAllConnections === 'function') {
+                httpServer.closeAllConnections();
+              }
+            } else {
               clearTimeout(timer);
               done();
-            });
-            if (typeof httpServer.closeAllConnections === 'function') {
-              httpServer.closeAllConnections();
             }
-          } else {
+          } catch {
             clearTimeout(timer);
             done();
           }
-        } catch {
-          clearTimeout(timer);
-          done();
-        }
-      });
-    }).catch((err) => {
+        });
+      },
+      githubTokenProvider
+    ).catch((err) => {
       console.error('Auto-update error:', err);
+    });
+  });
+
+  // Never fall through unmatched /api/* routes to SPA index.html
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({
+      error:
+        'API endpoint not found. Restart LocalBridge LAN on the host if you recently updated.',
     });
   });
 
@@ -1512,10 +1551,10 @@ async function startServer(): Promise<void> {
 
   // Automatic periodic GitHub update check (5s after boot, then every 15 minutes)
   const initialUpdateTimer = setTimeout(() => {
-    void checkForGitHubUpdates(broadcastUpdateStatus);
+    void checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
   }, 5_000);
   updateCheckInterval = setInterval(() => {
-    void checkForGitHubUpdates(broadcastUpdateStatus);
+    void checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
   }, 15 * 60_000);
 
   httpServer.on('close', () => {

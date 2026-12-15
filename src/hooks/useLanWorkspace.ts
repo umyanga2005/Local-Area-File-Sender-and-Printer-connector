@@ -39,6 +39,25 @@ interface InternalUploadController {
 
 const DEFAULT_CHUNK_SIZE = 16 * 1024 * 1024; // 16 MB chunks for up to 10 GB transfers
 
+async function readJsonSafe<T>(res: Response, fallbackError: string): Promise<T> {
+  const raw = await res.text();
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    if (!res.ok) throw new Error(fallbackError);
+    return {} as T;
+  }
+  if (trimmed.startsWith('<')) {
+    throw new Error(
+      'Server returned a web page instead of API data. Restart LocalBridge LAN on the host if you recently updated.'
+    );
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(res.ok ? 'Invalid response received from server.' : fallbackError);
+  }
+}
+
 export function useLanWorkspace() {
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
@@ -762,7 +781,10 @@ export function useLanWorkspace() {
       const res = await fetch(`/api/host-fs/browse${qs}`, {
         headers: authHeaders(),
       });
-      const data = (await res.json()) as HostFsPickerResult & { error?: string };
+      const data = await readJsonSafe<HostFsPickerResult & { error?: string }>(
+        res,
+        'Could not browse host folder.'
+      );
       if (!res.ok) throw new Error(data.error || 'Could not browse host folder.');
       return data;
     },
@@ -780,11 +802,11 @@ export function useLanWorkspace() {
           deviceName: deviceNameRef.current,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         share?: HostShare;
         hostShares?: HostShare[];
         error?: string;
-      };
+      }>(res, 'Could not link host folder.');
       if (!res.ok || !data.share) {
         throw new Error(data.error || 'Could not link host folder.');
       }
@@ -804,7 +826,10 @@ export function useLanWorkspace() {
         method: 'DELETE',
         headers: authHeaders(),
       });
-      const data = (await res.json()) as { hostShares?: HostShare[]; error?: string };
+      const data = await readJsonSafe<{ hostShares?: HostShare[]; error?: string }>(
+        res,
+        'Could not unlink folder.'
+      );
       if (!res.ok) throw new Error(data.error || 'Could not unlink folder.');
       if (data.hostShares) {
         setSnapshot((prev) =>
@@ -822,7 +847,10 @@ export function useLanWorkspace() {
         `/api/host-shares/${encodeURIComponent(shareId)}/browse${qs}`,
         { headers: authHeaders() }
       );
-      const data = (await res.json()) as HostShareBrowseResult & { error?: string };
+      const data = await readJsonSafe<HostShareBrowseResult & { error?: string }>(
+        res,
+        'Could not list folder contents.'
+      );
       if (!res.ok) throw new Error(data.error || 'Could not list folder contents.');
       return data;
     },
@@ -839,13 +867,15 @@ export function useLanWorkspace() {
           body: JSON.stringify({ path: file.relativePath }),
         }
       );
-      if (!res.ok) {
-        const d = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Could not authorize host file download.');
+      const data = await readJsonSafe<{ ticket?: string; error?: string }>(
+        res,
+        'Could not authorize host file download.'
+      );
+      if (!res.ok || !data.ticket) {
+        throw new Error(data.error || 'Could not authorize host file download.');
       }
-      const { ticket } = (await res.json()) as { ticket: string };
       const a = document.createElement('a');
-      a.href = `/api/host-shares/${encodeURIComponent(file.shareId)}/download?path=${encodeURIComponent(file.relativePath)}&ticket=${encodeURIComponent(ticket)}`;
+      a.href = `/api/host-shares/${encodeURIComponent(file.shareId)}/download?path=${encodeURIComponent(file.relativePath)}&ticket=${encodeURIComponent(data.ticket)}`;
       a.download = file.name;
       document.body.appendChild(a);
       a.click();
@@ -986,22 +1016,43 @@ export function useLanWorkspace() {
       method: 'POST',
       headers: authHeaders(),
     });
-    const data = (await res.json()) as { status?: AppUpdateStatus; error?: string };
+    const data = await readJsonSafe<{ status?: AppUpdateStatus; error?: string }>(
+      res,
+      'Could not check GitHub for updates.'
+    );
     if (!res.ok) throw new Error(data.error || 'Could not check GitHub for updates.');
     if (data.status) setUpdateStatus(data.status);
     return data.status;
   }, [authHeaders]);
+
+  const saveGitHubToken = useCallback(
+    async (token: string) => {
+      const res = await fetch('/api/system/github-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ token }),
+      });
+      const data = await readJsonSafe<{ status?: AppUpdateStatus; error?: string }>(
+        res,
+        'Could not save GitHub token.'
+      );
+      if (!res.ok) throw new Error(data.error || 'Could not save GitHub token.');
+      if (data.status) setUpdateStatus(data.status);
+      return data.status;
+    },
+    [authHeaders]
+  );
 
   const applyUpdate = useCallback(async () => {
     const res = await fetch('/api/system/apply-update', {
       method: 'POST',
       headers: authHeaders(),
     });
-    const data = (await res.json().catch(() => ({}))) as {
+    const data = await readJsonSafe<{
       ok?: boolean;
       status?: AppUpdateStatus;
       error?: string;
-    };
+    }>(res, 'Could not start automatic update.');
     if (!res.ok) {
       throw new Error(data.error || 'Could not start automatic update.');
     }
@@ -1045,6 +1096,7 @@ export function useLanWorkspace() {
     updatePinConfig,
     updateWorkspaceSettings,
     checkForUpdates,
+    saveGitHubToken,
     applyUpdate,
   };
 }

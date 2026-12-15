@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   GitBranch,
+  KeyRound,
   Laptop,
   Monitor,
   Network,
@@ -19,6 +20,7 @@ interface SetupDocsViewProps {
   updateStatus: AppUpdateStatus | null;
   pinRequired: boolean;
   onCheckForUpdates: () => Promise<AppUpdateStatus | undefined>;
+  onSaveGitHubToken: (token: string) => Promise<AppUpdateStatus | undefined>;
   onApplyUpdate: () => Promise<void>;
   onDownloadInstaller: (os: 'linux' | 'macos' | 'windows') => Promise<void>;
   onDownloadUserGuide: () => Promise<void>;
@@ -85,6 +87,7 @@ export function SetupDocsView({
   updateStatus,
   pinRequired,
   onCheckForUpdates,
+  onSaveGitHubToken,
   onApplyUpdate,
   onDownloadInstaller,
   onDownloadUserGuide,
@@ -93,6 +96,9 @@ export function SetupDocsView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [startingUpdate, setStartingUpdate] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
+  const [savingToken, setSavingToken] = useState(false);
+  const [showTokenForm, setShowTokenForm] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const info = OS_META[selectedOs];
@@ -149,6 +155,35 @@ export function SetupDocsView({
       setError(err instanceof Error ? err.message : 'Failed to apply update.');
     } finally {
       setStartingUpdate(false);
+    }
+  };
+
+  const handleSaveToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tokenInput.trim()) return;
+    setError(null);
+    setSavingToken(true);
+    try {
+      await onSaveGitHubToken(tokenInput.trim());
+      setTokenInput('');
+      setShowTokenForm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save GitHub token.');
+    } finally {
+      setSavingToken(false);
+    }
+  };
+
+  const handleClearToken = async () => {
+    setError(null);
+    setSavingToken(true);
+    try {
+      await onSaveGitHubToken('');
+      setTokenInput('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove GitHub token.');
+    } finally {
+      setSavingToken(false);
     }
   };
 
@@ -245,7 +280,11 @@ export function SetupDocsView({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-[#081020] border border-[#1E3054] rounded-lg p-4 text-xs">
           <div>
             <div className="text-slate-400">Status</div>
-            <div className="text-slate-100 font-medium mt-0.5">
+            <div
+              className={`font-medium mt-0.5 ${
+                updateStatus?.authRequired ? 'text-amber-300' : 'text-slate-100'
+              }`}
+            >
               {updateStatus?.detail || 'Automatic check runs every 15 minutes.'}
             </div>
           </div>
@@ -263,6 +302,77 @@ export function SetupDocsView({
                 : 'Pending'}
             </div>
           </div>
+        </div>
+
+        {/* Private GitHub Repo Authentication */}
+        <div className="bg-[#081020] border border-[#1E3054] rounded-lg p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <KeyRound className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="text-xs font-semibold text-slate-100">
+                  Private GitHub Repository Access
+                </div>
+                <div className="text-xs text-slate-400 mt-0.5">
+                  {updateStatus?.tokenSource === 'env'
+                    ? 'Connected using GITHUB_TOKEN environment variable on the host.'
+                    : updateStatus?.tokenConfigured
+                      ? 'GitHub Personal Access Token saved securely on host.'
+                      : 'Required if your repository is private (or configure SSH / git credentials on the host).'}
+                </div>
+              </div>
+            </div>
+
+            {updateStatus?.tokenSource !== 'env' && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowTokenForm((prev) => !prev)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {showTokenForm
+                    ? 'Hide'
+                    : updateStatus?.tokenConfigured
+                      ? 'Replace Token'
+                      : 'Add GitHub Token'}
+                </button>
+                {updateStatus?.tokenConfigured && (
+                  <button
+                    type="button"
+                    disabled={savingToken}
+                    onClick={() => void handleClearToken()}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-red-300 bg-[#11203D] border border-[#1E3054] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {(showTokenForm || updateStatus?.authRequired) &&
+            updateStatus?.tokenSource !== 'env' && (
+              <form
+                onSubmit={handleSaveToken}
+                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-2 border-t border-[#1E3054]"
+              >
+                <input
+                  type="password"
+                  value={tokenInput}
+                  onChange={(e) => setTokenInput(e.target.value)}
+                  placeholder="Paste GitHub PAT (read-only Contents scope: github_pat_... or ghp_...)"
+                  aria-label="GitHub Personal Access Token"
+                  className="flex-1 px-3.5 py-2 text-xs font-mono bg-[#060B18] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="submit"
+                  disabled={savingToken || !tokenInput.trim()}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {savingToken ? 'Verifying...' : 'Save & Check'}
+                </button>
+              </form>
+            )}
         </div>
       </div>
 

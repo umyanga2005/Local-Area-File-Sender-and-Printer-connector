@@ -21,6 +21,10 @@ interface GitHubCommitResponse {
   };
 }
 
+export interface TokenProvider {
+  getSavedToken: () => string | undefined;
+}
+
 let updateInProgress = false;
 
 let currentStatus: AppUpdateStatus = {
@@ -33,38 +37,117 @@ let currentStatus: AppUpdateStatus = {
   checkedAt: null,
   updateAvailable: false,
   canAutoUpdate: false,
+  tokenConfigured: false,
+  tokenSource: 'none',
+  authRequired: false,
   detail: 'Not checked yet.',
 };
 
-export function getCurrentUpdateStatus(): AppUpdateStatus {
+function resolveTokenInfo(provider?: TokenProvider): {
+  token: string;
+  source: 'env' | 'saved' | 'none';
+} {
+  const envToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
+  if (envToken) {
+    return { token: envToken, source: 'env' };
+  }
+  const saved = (provider?.getSavedToken() || '').trim();
+  if (saved) {
+    return { token: saved, source: 'saved' };
+  }
+  return { token: '', source: 'none' };
+}
+
+export function sanitizeSecretText(text: string, token?: string): string {
+  let out = text;
+  if (token && token.length > 3) {
+    out = out.split(token).join('***');
+    const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64');
+    out = out.split(basic).join('***');
+  }
+  return out.replace(/https:\/\/[^/@\s]+@github\.com/gi, 'https://***@github.com');
+}
+
+export function getCurrentUpdateStatus(provider?: TokenProvider): AppUpdateStatus {
   const hasGit = fs.existsSync(path.resolve(process.cwd(), '.git'));
+  const tokenInfo = resolveTokenInfo(provider);
   return {
     ...currentStatus,
     canAutoUpdate: hasGit,
+    tokenConfigured: tokenInfo.source !== 'none',
+    tokenSource: tokenInfo.source,
   };
 }
 
 function setStatus(
   patch: Partial<AppUpdateStatus>,
-  onChange?: (status: AppUpdateStatus) => void
+  onChange?: (status: AppUpdateStatus) => void,
+  provider?: TokenProvider
 ): AppUpdateStatus {
   const hasGit = fs.existsSync(path.resolve(process.cwd(), '.git'));
+  const tokenInfo = resolveTokenInfo(provider);
   currentStatus = {
     ...currentStatus,
     ...patch,
     repoUrl: GITHUB_REPO_URL,
     canAutoUpdate: hasGit,
+    tokenConfigured: tokenInfo.source !== 'none',
+    tokenSource: tokenInfo.source,
   };
   onChange?.(currentStatus);
   return currentStatus;
 }
 
-async function runGit(args: string[], timeoutMs = 15_000): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-c', 'core.fileMode=false', ...args], {
-    cwd: process.cwd(),
-    timeout: timeoutMs,
-  });
-  return stdout.trim();
+function buildGitEnv(token?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'never',
+  };
+  if (token && token.trim()) {
+    const basic = Buffer.from(`x-access-token:${token.trim()}`, 'utf8').toString('base64');
+    env.GIT_CONFIG_COUNT = '1';
+    env.GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader';
+    env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${basic}`;
+  }
+  return env;
+}
+
+async function runGit(args: string[], timeoutMs = 15_000, token?: string): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('git', ['-c', 'core.fileMode=false', ...args], {
+      cwd: process.cwd(),
+      timeout: timeoutMs,
+      env: buildGitEnv(token),
+    });
+    return stdout.trim();
+  } catch (err) {
+    const rawMsg =
+      err instanceof Error ? err.message : 'Git command failed.';
+    throw new Error(sanitizeSecretText(rawMsg, token));
+  }
+}
+
+async function resolveEffectiveRemote(token?: string): Promise<string> {
+  // When a PAT is provided, HTTPS with extraheader works regardless of whether origin uses SSH or HTTPS.
+  if (token && token.trim()) {
+    return GITHUB_REPO_URL;
+  }
+  // Otherwise prefer the repo's configured origin (allows SSH keys or OS credential helpers).
+  if (fs.existsSync(path.resolve(process.cwd(), '.git'))) {
+    try {
+      const originUrl = await runGit(['remote', 'get-url', 'origin'], 4000);
+      if (
+        originUrl &&
+        originUrl.toLowerCase().includes('local-area-file-sender-and-printer-connector')
+      ) {
+        return 'origin';
+      }
+    } catch {
+      // ignore missing origin
+    }
+  }
+  return GITHUB_REPO_URL;
 }
 
 async function runNpm(args: string[], timeoutMs = 180_000): Promise<void> {
@@ -95,84 +178,172 @@ async function getLocalGitHead(): Promise<{ full: string; short: string } | null
   }
 }
 
-async function fetchRemoteHeadInfo(): Promise<{
-  full: string;
-  short: string;
-  message: string | null;
-  date: string | null;
-} | null> {
+type RemoteHeadOutcome =
+  | {
+      kind: 'ok';
+      full: string;
+      short: string;
+      message: string | null;
+      date: string | null;
+    }
+  | {
+      kind: 'auth-required';
+      reason: string;
+    }
+  | {
+      kind: 'offline';
+      reason: string;
+    };
+
+function isGitAuthFailure(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('authentication failed') ||
+    lower.includes('could not read username') ||
+    lower.includes('permission denied') ||
+    lower.includes('repository not found') ||
+    lower.includes('invalid username or password') ||
+    lower.includes('terminal prompts disabled') ||
+    lower.includes('returned error: 401') ||
+    lower.includes('returned error: 403') ||
+    lower.includes('403') ||
+    lower.includes('401')
+  );
+}
+
+async function fetchRemoteHeadInfo(token?: string): Promise<RemoteHeadOutcome> {
+  let apiAuthReason: string | null = null;
+  let apiNetworkFailed = false;
+
   try {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'LocalBridge-LAN-Updater',
+    };
+    if (token && token.trim()) {
+      headers.Authorization = `Bearer ${token.trim()}`;
+    }
+
     const res = await fetch(GITHUB_COMMITS_API, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'LocalBridge-LAN-Updater',
-      },
+      headers,
       signal: AbortSignal.timeout(8000),
     });
+
     if (res.ok) {
       const data = (await res.json()) as GitHubCommitResponse;
       if (data.sha && /^[0-9a-f]{7,40}$/i.test(data.sha)) {
         const firstLine = data.commit?.message?.split(/\r?\n/)[0]?.trim() || null;
         return {
+          kind: 'ok',
           full: data.sha,
           short: data.sha.slice(0, 7),
           message: firstLine,
           date: data.commit?.committer?.date || null,
         };
       }
+    } else if (res.status === 401 || res.status === 403) {
+      apiAuthReason =
+        'GitHub rejected the access token (check token validity and Contents read permission).';
+    } else if (res.status === 404) {
+      apiAuthReason = token
+        ? 'GitHub returned 404 — verify the token has access to this private repository.'
+        : 'Repository is private. Add a GitHub Personal Access Token below (or use SSH / git credentials on the host).';
     }
   } catch {
-    // Fall through to git ls-remote
+    apiNetworkFailed = true;
   }
 
+  // Fallback to git ls-remote (supports SSH keys, local git credential store, or PAT extraheader)
   try {
-    const out = await runGit(['ls-remote', GITHUB_REPO_URL, 'HEAD'], 8000);
+    const remote = await resolveEffectiveRemote(token);
+    const out = await runGit(['ls-remote', remote, 'HEAD'], 10_000, token);
     const firstToken = out.split(/\s+/)[0]?.trim();
     if (firstToken && /^[0-9a-f]{7,40}$/i.test(firstToken)) {
       return {
+        kind: 'ok',
         full: firstToken,
         short: firstToken.slice(0, 7),
         message: null,
         date: null,
       };
     }
-  } catch {
-    // Offline or git missing
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (isGitAuthFailure(msg)) {
+      return {
+        kind: 'auth-required',
+        reason:
+          apiAuthReason ||
+          'Private repository authentication failed. Save a GitHub Personal Access Token below.',
+      };
+    }
   }
 
-  return null;
+  if (apiAuthReason && !apiNetworkFailed) {
+    return {
+      kind: 'auth-required',
+      reason: apiAuthReason,
+    };
+  }
+
+  return {
+    kind: 'offline',
+    reason: 'GitHub unreachable right now (offline LAN mode active).',
+  };
 }
 
 export async function checkForGitHubUpdates(
-  onChange?: (status: AppUpdateStatus) => void
+  onChange?: (status: AppUpdateStatus) => void,
+  provider?: TokenProvider
 ): Promise<AppUpdateStatus> {
   if (updateInProgress) {
-    return getCurrentUpdateStatus();
+    return getCurrentUpdateStatus(provider);
   }
 
+  const tokenInfo = resolveTokenInfo(provider);
   const localHead = await getLocalGitHead();
+
   setStatus(
     {
       state: 'checking',
       currentCommit: localHead?.short || null,
+      authRequired: false,
       detail: 'Checking GitHub for updates...',
     },
-    onChange
+    onChange,
+    provider
   );
 
-  const remoteHead = await fetchRemoteHeadInfo();
+  const remoteOutcome = await fetchRemoteHeadInfo(tokenInfo.token);
   const checkedAt = new Date().toISOString();
 
-  if (!remoteHead) {
+  if (remoteOutcome.kind === 'auth-required') {
+    return setStatus(
+      {
+        state: 'error',
+        currentCommit: localHead?.short || null,
+        checkedAt,
+        updateAvailable: false,
+        authRequired: true,
+        detail: remoteOutcome.reason,
+      },
+      onChange,
+      provider
+    );
+  }
+
+  if (remoteOutcome.kind === 'offline') {
     return setStatus(
       {
         state: 'offline',
         currentCommit: localHead?.short || null,
         checkedAt,
         updateAvailable: false,
-        detail: 'GitHub unreachable right now (offline LAN mode active).',
+        authRequired: false,
+        detail: remoteOutcome.reason,
       },
-      onChange
+      onChange,
+      provider
     );
   }
 
@@ -181,40 +352,45 @@ export async function checkForGitHubUpdates(
       {
         state: 'up-to-date',
         currentCommit: null,
-        latestCommit: remoteHead.short,
-        latestMessage: remoteHead.message,
-        latestDate: remoteHead.date,
+        latestCommit: remoteOutcome.short,
+        latestMessage: remoteOutcome.message,
+        latestDate: remoteOutcome.date,
         checkedAt,
         updateAvailable: false,
+        authRequired: false,
         detail:
           'Installed without a .git folder. Clone from GitHub to enable one-click auto-updates.',
       },
-      onChange
+      onChange,
+      provider
     );
   }
 
-  const hasUpdate = localHead.full.toLowerCase() !== remoteHead.full.toLowerCase();
+  const hasUpdate = localHead.full.toLowerCase() !== remoteOutcome.full.toLowerCase();
 
   return setStatus(
     {
       state: hasUpdate ? 'update-available' : 'up-to-date',
       currentCommit: localHead.short,
-      latestCommit: remoteHead.short,
-      latestMessage: remoteHead.message,
-      latestDate: remoteHead.date,
+      latestCommit: remoteOutcome.short,
+      latestMessage: remoteOutcome.message,
+      latestDate: remoteOutcome.date,
       checkedAt,
       updateAvailable: hasUpdate,
+      authRequired: false,
       detail: hasUpdate
-        ? `New commit ${remoteHead.short} is ready on GitHub.`
+        ? `New commit ${remoteOutcome.short} is ready on GitHub.`
         : `Up to date (${localHead.short}).`,
     },
-    onChange
+    onChange,
+    provider
   );
 }
 
 export async function applyGitHubUpdate(
   onChange: (status: AppUpdateStatus) => void,
-  prepareForRestart: () => Promise<void>
+  prepareForRestart: () => Promise<void>,
+  provider?: TokenProvider
 ): Promise<void> {
   if (updateInProgress) {
     throw new Error('An update is already in progress.');
@@ -226,13 +402,15 @@ export async function applyGitHubUpdate(
     );
   }
 
+  const tokenInfo = resolveTokenInfo(provider);
   updateInProgress = true;
   const setStep = (state: UpdateState, detail: string) =>
-    setStatus({ state, detail }, onChange);
+    setStatus({ state, detail, authRequired: false }, onChange, provider);
 
   try {
     setStep('pulling', 'Pulling latest commits from GitHub...');
-    await runGit(['pull', '--ff-only', GITHUB_REPO_URL, 'HEAD'], 60_000);
+    const remote = await resolveEffectiveRemote(tokenInfo.token);
+    await runGit(['pull', '--ff-only', remote, 'HEAD'], 60_000, tokenInfo.token);
 
     setStep('installing', 'Installing updated dependencies...');
     await runNpm(['install', '--legacy-peer-deps'], 180_000);
@@ -247,10 +425,12 @@ export async function applyGitHubUpdate(
         currentCommit: newHead?.short || currentStatus.currentCommit,
         latestCommit: newHead?.short || currentStatus.latestCommit,
         updateAvailable: false,
+        authRequired: false,
         checkedAt: new Date().toISOString(),
         detail: 'Update complete! Restarting server now...',
       },
-      onChange
+      onChange,
+      provider
     );
 
     // Allow WebSocket broadcast & HTTP response to flush before freeing port 3000
@@ -284,15 +464,21 @@ export async function applyGitHubUpdate(
     }, 150);
   } catch (err) {
     updateInProgress = false;
-    const message =
+    const rawMessage =
       err instanceof Error ? err.message : 'GitHub update failed.';
+    const message = sanitizeSecretText(rawMessage, tokenInfo.token);
+    const needsAuth = isGitAuthFailure(message);
     setStatus(
       {
         state: 'error',
-        detail: message,
+        authRequired: needsAuth,
+        detail: needsAuth
+          ? 'Private repository authentication failed. Check your GitHub Token or host git credentials.'
+          : message,
       },
-      onChange
+      onChange,
+      provider
     );
-    throw err;
+    throw new Error(message);
   }
 }

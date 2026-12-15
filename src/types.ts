@@ -119,6 +119,9 @@ export interface AppUpdateStatus {
   checkedAt: string | null;
   updateAvailable: boolean;
   canAutoUpdate: boolean;
+  tokenConfigured?: boolean;
+  tokenSource?: 'env' | 'saved' | 'none';
+  authRequired?: boolean;
   detail: string;
 }
 

@@ -15,6 +15,7 @@ export interface PersistedSecurityConfig {
   pinHash: string;
   hostDisplayName: string;
   maxFileSizeMb: number;
+  githubToken?: string;
 }
 
 export interface PersistedState {
@@ -264,6 +265,11 @@ export function loadState(defaultHostName: string): PersistedState {
             ? parsed.security.hostDisplayName.trim()
             : defaultHostName,
         maxFileSizeMb: normalizedLimit,
+        githubToken:
+          typeof parsed.security?.githubToken === 'string' &&
+          parsed.security.githubToken.trim().length > 0
+            ? parsed.security.githubToken.trim()
+            : undefined,
       },
     };
   } catch {

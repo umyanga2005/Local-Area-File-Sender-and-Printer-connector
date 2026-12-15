@@ -74,6 +74,7 @@ export default function App() {
     updatePinConfig,
     updateWorkspaceSettings,
     checkForUpdates,
+    saveGitHubToken,
     applyUpdate,
   } = useLanWorkspace();
 
@@ -651,6 +652,7 @@ export default function App() {
               updateStatus={updateStatus}
               pinRequired={security?.pinRequired ?? false}
               onCheckForUpdates={checkForUpdates}
+              onSaveGitHubToken={saveGitHubToken}
               onApplyUpdate={applyUpdate}
               onDownloadInstaller={downloadInstaller}
               onDownloadUserGuide={downloadUserGuide}
