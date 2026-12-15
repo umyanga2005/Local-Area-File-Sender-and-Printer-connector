@@ -1,24 +1,34 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Printer, X, FileText, Monitor } from 'lucide-react';
-import type { SharedFile } from '../types.ts';
+import { Download, FileText, Monitor, Printer, X } from 'lucide-react';
+import type { HostFileEntry, SharedFile } from '../types.ts';
 import { categoryLabel, formatBytes, formatClockTime } from '../utils/format.ts';
 
+export type PreviewTarget =
+  | { kind: 'vault'; file: SharedFile }
+  | { kind: 'host'; file: HostFileEntry; shareLabel: string };
+
 interface FilePreviewDrawerProps {
-  file: SharedFile | null;
+  target: PreviewTarget | null;
   onClose: () => void;
   fetchPreviewBlobUrl: (
     file: SharedFile
   ) => Promise<{ url: string; textContent?: string }>;
-  onDownload: (file: SharedFile) => Promise<void>;
-  onOpenPrintModal: (file: SharedFile) => void;
-  onBrowserPrint: (file: SharedFile) => Promise<void>;
+  fetchHostPreviewBlobUrl: (
+    file: HostFileEntry
+  ) => Promise<{ url: string; textContent?: string }>;
+  onDownloadVault: (file: SharedFile) => Promise<void>;
+  onDownloadHost: (file: HostFileEntry) => Promise<void>;
+  onOpenPrintModal: (target: PreviewTarget) => void;
+  onBrowserPrint: (target: PreviewTarget) => Promise<void>;
 }
 
 export function FilePreviewDrawer({
-  file,
+  target,
   onClose,
   fetchPreviewBlobUrl,
-  onDownload,
+  fetchHostPreviewBlobUrl,
+  onDownloadVault,
+  onDownloadHost,
   onOpenPrintModal,
   onBrowserPrint,
 }: FilePreviewDrawerProps) {
@@ -28,7 +38,7 @@ export function FilePreviewDrawer({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!file) return;
+    if (!target) return;
     let active = true;
     let createdUrl = '';
 
@@ -37,7 +47,12 @@ export function FilePreviewDrawer({
     setTextContent(null);
     setError(null);
 
-    fetchPreviewBlobUrl(file)
+    const loader =
+      target.kind === 'vault'
+        ? fetchPreviewBlobUrl(target.file)
+        : fetchHostPreviewBlobUrl(target.file);
+
+    loader
       .then((res) => {
         if (!active) {
           if (res.url) URL.revokeObjectURL(res.url);
@@ -59,13 +74,18 @@ export function FilePreviewDrawer({
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [file, fetchPreviewBlobUrl]);
+  }, [target, fetchPreviewBlobUrl, fetchHostPreviewBlobUrl]);
 
-  if (!file) return null;
+  if (!target) return null;
 
-  const mime = (file.mimeType || '').toLowerCase();
-  const isImage = file.category === 'image';
-  const isPdf = mime === 'application/pdf' || file.extension === 'pdf';
+  const fileName =
+    target.kind === 'vault' ? target.file.originalName : target.file.name;
+  const mime = (target.file.mimeType || '').toLowerCase();
+  const ext = target.file.extension;
+  const category = target.file.category;
+  const sizeBytes = target.file.sizeBytes;
+  const isImage = category === 'image';
+  const isPdf = mime === 'application/pdf' || ext === 'pdf';
   const isAudio = mime.startsWith('audio/');
   const isVideo = mime.startsWith('video/');
 
@@ -74,22 +94,22 @@ export function FilePreviewDrawer({
       className="fixed inset-0 z-40 bg-[#020612]/75 flex justify-end"
       role="dialog"
       aria-modal="true"
-      aria-label={`Preview ${file.originalName}`}
+      aria-label={`Preview ${fileName}`}
     >
       <div className="w-full max-w-2xl bg-[#0D182E] border-l border-[#1E3054] h-full flex flex-col">
         <div className="px-6 py-4 border-b border-[#1E3054] flex items-center justify-between gap-4">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-50 truncate">
-              {file.originalName}
+              {fileName}
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-              {categoryLabel(file.category)}
+            <p className="text-xs text-slate-400 mt-0.5 tabular-nums truncate">
+              {categoryLabel(category)}
               <span aria-hidden="true"> · </span>
-              {formatBytes(file.sizeBytes)}
+              {formatBytes(sizeBytes)}
               <span aria-hidden="true"> · </span>
-              From {file.uploadedByDevice}
-              <span aria-hidden="true"> · </span>
-              {formatClockTime(file.createdAt)}
+              {target.kind === 'vault'
+                ? `From ${target.file.uploadedByDevice} · ${formatClockTime(target.file.createdAt)}`
+                : `Host Folder: ${target.shareLabel} · Zero-copy`}
             </p>
           </div>
           <button
@@ -116,20 +136,20 @@ export function FilePreviewDrawer({
           ) : isImage && blobUrl ? (
             <img
               src={blobUrl}
-              alt={file.originalName}
+              alt={fileName}
               referrerPolicy="no-referrer"
               className="max-w-full max-h-full object-contain rounded-lg border border-[#1E3054] bg-[#081020]"
             />
           ) : isPdf && blobUrl ? (
             <iframe
               src={blobUrl}
-              title={file.originalName}
+              title={fileName}
               className="w-full h-full min-h-[480px] rounded-lg border border-[#1E3054] bg-white"
             />
           ) : isAudio && blobUrl ? (
             <div className="w-full max-w-md bg-[#0D182E] border border-[#1E3054] rounded-lg p-6">
               <p className="text-sm font-medium text-slate-100 mb-3 truncate">
-                {file.originalName}
+                {fileName}
               </p>
               <audio controls src={blobUrl} className="w-full" />
             </div>
@@ -146,7 +166,7 @@ export function FilePreviewDrawer({
                 Binary or specialized file format
               </p>
               <p className="text-xs text-slate-400 mt-1">
-                Inline browser preview is not available for .{file.extension} files,
+                Inline browser preview is not available for .{ext} files,
                 but you can download or send directly to a printer.
               </p>
             </div>
@@ -154,13 +174,15 @@ export function FilePreviewDrawer({
         </div>
 
         <div className="px-6 py-4 border-t border-[#1E3054] bg-[#0D182E] flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs font-mono text-slate-400 truncate max-w-[220px]">
-            SHA256: {file.checksumSha256.slice(0, 16)}…
+          <div className="text-xs font-mono text-slate-400 truncate max-w-[240px]">
+            {target.kind === 'vault'
+              ? `SHA256: ${target.file.checksumSha256.slice(0, 16)}…`
+              : target.file.relativePath}
           </div>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => void onBrowserPrint(file)}
+              onClick={() => void onBrowserPrint(target)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
             >
               <Monitor className="w-4 h-4" />
@@ -168,7 +190,7 @@ export function FilePreviewDrawer({
             </button>
             <button
               type="button"
-              onClick={() => onOpenPrintModal(file)}
+              onClick={() => onOpenPrintModal(target)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
             >
               <Printer className="w-4 h-4" />
@@ -176,7 +198,11 @@ export function FilePreviewDrawer({
             </button>
             <button
               type="button"
-              onClick={() => void onDownload(file)}
+              onClick={() =>
+                void (target.kind === 'vault'
+                  ? onDownloadVault(target.file)
+                  : onDownloadHost(target.file))
+              }
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />

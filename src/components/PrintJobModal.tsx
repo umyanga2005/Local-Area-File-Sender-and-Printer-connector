@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Printer, X, Monitor, AlertCircle } from 'lucide-react';
-import type { PrinterTarget, SharedFile } from '../types.ts';
+import type { HostFileEntry, PrinterTarget, SharedFile } from '../types.ts';
 import { formatBytes, printerSourceLabel } from '../utils/format.ts';
 
 interface PrintJobModalProps {
@@ -8,10 +8,13 @@ interface PrintJobModalProps {
   files: SharedFile[];
   printers: PrinterTarget[];
   initialFileId?: string;
+  initialHostFile?: HostFileEntry | null;
   initialPrinterId?: string;
   onClose: () => void;
   onSubmitJob: (payload: {
-    fileId: string;
+    fileId?: string;
+    hostShareId?: string;
+    hostRelativePath?: string;
     printerId: string;
     copies: number;
     orientation: 'portrait' | 'landscape';
@@ -19,6 +22,7 @@ interface PrintJobModalProps {
     colorMode: 'color' | 'monochrome';
   }) => Promise<unknown>;
   onBrowserPrintFile: (file: SharedFile) => Promise<void>;
+  onBrowserPrintHostFile: (file: HostFileEntry) => Promise<void>;
 }
 
 export function PrintJobModal({
@@ -26,10 +30,12 @@ export function PrintJobModal({
   files,
   printers,
   initialFileId,
+  initialHostFile,
   initialPrinterId,
   onClose,
   onSubmitJob,
   onBrowserPrintFile,
+  onBrowserPrintHostFile,
 }: PrintJobModalProps) {
   const [fileId, setFileId] = useState(initialFileId || files[0]?.id || '');
   const [printerId, setPrinterId] = useState(
@@ -56,16 +62,18 @@ export function PrintJobModal({
         ''
     );
     setCopies(1);
-  }, [open, initialFileId, initialPrinterId, files, printers]);
+  }, [open, initialFileId, initialHostFile, initialPrinterId, files, printers]);
 
   if (!open) return null;
 
+  const isHostMode = Boolean(initialHostFile);
   const selectedFile = files.find((f) => f.id === fileId);
   const selectedPrinter = printers.find((p) => p.id === printerId);
+  const hasFileSelection = isHostMode || Boolean(fileId);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fileId) {
+    if (!hasFileSelection) {
       setError('Select a file to print.');
       return;
     }
@@ -77,7 +85,12 @@ export function PrintJobModal({
     setError(null);
     try {
       await onSubmitJob({
-        fileId,
+        ...(initialHostFile
+          ? {
+              hostShareId: initialHostFile.shareId,
+              hostRelativePath: initialHostFile.relativePath,
+            }
+          : { fileId }),
         printerId,
         copies,
         orientation,
@@ -93,10 +106,13 @@ export function PrintJobModal({
   };
 
   const handleLocalBrowserPrint = async () => {
-    if (!selectedFile) return;
     setError(null);
     try {
-      await onBrowserPrintFile(selectedFile);
+      if (initialHostFile) {
+        await onBrowserPrintHostFile(initialHostFile);
+      } else if (selectedFile) {
+        await onBrowserPrintFile(selectedFile);
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Browser print preview failed for this file type.'
@@ -135,9 +151,16 @@ export function PrintJobModal({
               htmlFor="print-file-select"
               className="block text-sm font-medium text-slate-300 mb-1.5"
             >
-              Shared File
+              {initialHostFile ? 'Host Folder File (Zero-Copy)' : 'Shared File'}
             </label>
-            {files.length === 0 ? (
+            {initialHostFile ? (
+              <div className="px-3.5 py-2.5 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100">
+                <div className="font-medium truncate">{initialHostFile.name}</div>
+                <div className="text-xs text-slate-400 font-mono tabular-nums mt-0.5 truncate">
+                  {formatBytes(initialHostFile.sizeBytes)} · {initialHostFile.relativePath}
+                </div>
+              </div>
+            ) : files.length === 0 ? (
               <div className="px-3.5 py-2.5 text-sm text-slate-400 bg-[#081020] border border-[#1E3054] rounded-lg">
                 Upload a file to Shared Files before queuing a print job.
               </div>
@@ -296,7 +319,7 @@ export function PrintJobModal({
           <div className="pt-2 border-t border-[#1E3054] flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
-              disabled={!selectedFile}
+              disabled={!initialHostFile && !selectedFile}
               onClick={handleLocalBrowserPrint}
               className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
@@ -314,7 +337,7 @@ export function PrintJobModal({
               </button>
               <button
                 type="submit"
-                disabled={submitting || !fileId || !printerId}
+                disabled={submitting || !hasFileSelection || !printerId}
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Printer className="w-4 h-4" />

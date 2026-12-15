@@ -13,7 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import { DevicesView } from './components/DevicesView.tsx';
-import { FilePreviewDrawer } from './components/FilePreviewDrawer.tsx';
+import {
+  FilePreviewDrawer,
+  type PreviewTarget,
+} from './components/FilePreviewDrawer.tsx';
 import { FilesView } from './components/FilesView.tsx';
 import { LanAccessView } from './components/LanAccessView.tsx';
 import { PinGate } from './components/PinGate.tsx';
@@ -21,7 +24,7 @@ import { PrintJobModal } from './components/PrintJobModal.tsx';
 import { PrintersView } from './components/PrintersView.tsx';
 import { SetupDocsView } from './components/SetupDocsView.tsx';
 import { useLanWorkspace } from './hooks/useLanWorkspace.ts';
-import type { SharedFile } from './types.ts';
+import type { HostFileEntry, SharedFile } from './types.ts';
 
 type WorkspaceTab = 'files' | 'printers' | 'devices' | 'access' | 'docs';
 
@@ -53,6 +56,12 @@ export default function App() {
     downloadFile,
     fetchPreviewBlobUrl,
     deleteFile,
+    browseHostFilesystem,
+    linkHostShare,
+    unlinkHostShare,
+    browseHostShare,
+    downloadHostFile,
+    fetchHostPreviewBlobUrl,
     rescanPrinters,
     addNetworkPrinter,
     probePrinter,
@@ -70,9 +79,10 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('files');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [previewFile, setPreviewFile] = useState<SharedFile | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const [printTargetFileId, setPrintTargetFileId] = useState<string | undefined>(undefined);
+  const [printTargetHostFile, setPrintTargetHostFile] = useState<HostFileEntry | null>(null);
   const [printTargetPrinterId, setPrintTargetPrinterId] = useState<string | undefined>(
     undefined
   );
@@ -81,8 +91,10 @@ export default function App() {
   const [updateActionError, setUpdateActionError] = useState<string | null>(null);
   const headerUploadInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleBrowserPrint = async (file: SharedFile) => {
-    const { url, textContent } = await fetchPreviewBlobUrl(file);
+  const runBrowserPrintLoader = async (
+    loader: () => Promise<{ url: string; textContent?: string }>
+  ) => {
+    const { url, textContent } = await loader();
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
     iframe.style.right = '0';
@@ -128,6 +140,12 @@ export default function App() {
     }
   };
 
+  const handleBrowserPrint = (file: SharedFile) =>
+    runBrowserPrintLoader(() => fetchPreviewBlobUrl(file));
+
+  const handleBrowserPrintHost = (file: HostFileEntry) =>
+    runBrowserPrintLoader(() => fetchHostPreviewBlobUrl(file));
+
   if (connectionState === 'locked') {
     return (
       <PinGate
@@ -139,6 +157,7 @@ export default function App() {
   }
 
   const files = snapshot?.files ?? [];
+  const hostShares = snapshot?.hostShares ?? [];
   const printers = snapshot?.printers ?? [];
   const printJobs = snapshot?.printJobs ?? [];
   const devices = snapshot?.devices ?? [];
@@ -155,7 +174,7 @@ export default function App() {
     {
       id: 'files',
       label: 'Shared Files',
-      count: files.length,
+      count: files.length + hostShares.length,
       icon: <FolderUp className="w-4 h-4 shrink-0" />,
     },
     {
@@ -206,12 +225,21 @@ export default function App() {
   };
 
   const openPrintForFile = (file: SharedFile) => {
+    setPrintTargetHostFile(null);
     setPrintTargetFileId(file.id);
     setPrintTargetPrinterId(undefined);
     setPrintModalOpen(true);
   };
 
+  const openPrintForHostFile = (file: HostFileEntry) => {
+    setPrintTargetFileId(undefined);
+    setPrintTargetHostFile(file);
+    setPrintTargetPrinterId(undefined);
+    setPrintModalOpen(true);
+  };
+
   const openPrintForPrinter = (printerId?: string) => {
+    setPrintTargetHostFile(null);
     setPrintTargetFileId(files[0]?.id);
     setPrintTargetPrinterId(printerId);
     setPrintModalOpen(true);
@@ -553,6 +581,8 @@ export default function App() {
           {activeTab === 'files' && (
             <FilesView
               files={files}
+              hostShares={hostShares}
+              hostHostname={hostDisplayName}
               uploads={uploads}
               maxFileSizeMb={security?.maxFileSizeMb ?? 10240}
               loading={!snapshot && connectionState !== 'connected'}
@@ -562,8 +592,17 @@ export default function App() {
               onCancelUpload={cancelUpload}
               onDownloadFile={downloadFile}
               onDeleteFile={deleteFile}
-              onPreviewFile={setPreviewFile}
+              onPreviewFile={(file) => setPreviewTarget({ kind: 'vault', file })}
               onPrintFile={openPrintForFile}
+              onBrowseHostFilesystem={browseHostFilesystem}
+              onLinkHostShare={linkHostShare}
+              onUnlinkHostShare={unlinkHostShare}
+              onBrowseHostShare={browseHostShare}
+              onDownloadHostFile={downloadHostFile}
+              onPreviewHostFile={(file, shareLabel) =>
+                setPreviewTarget({ kind: 'host', file, shareLabel })
+              }
+              onPrintHostFile={openPrintForHostFile}
             />
           )}
 
@@ -621,15 +660,25 @@ export default function App() {
       </div>
 
       <FilePreviewDrawer
-        file={previewFile}
-        onClose={() => setPreviewFile(null)}
+        target={previewTarget}
+        onClose={() => setPreviewTarget(null)}
         fetchPreviewBlobUrl={fetchPreviewBlobUrl}
-        onDownload={downloadFile}
-        onOpenPrintModal={(f) => {
-          setPreviewFile(null);
-          openPrintForFile(f);
+        fetchHostPreviewBlobUrl={fetchHostPreviewBlobUrl}
+        onDownloadVault={downloadFile}
+        onDownloadHost={downloadHostFile}
+        onOpenPrintModal={(t) => {
+          setPreviewTarget(null);
+          if (t.kind === 'vault') {
+            openPrintForFile(t.file);
+          } else {
+            openPrintForHostFile(t.file);
+          }
         }}
-        onBrowserPrint={handleBrowserPrint}
+        onBrowserPrint={(t) =>
+          t.kind === 'vault'
+            ? handleBrowserPrint(t.file)
+            : handleBrowserPrintHost(t.file)
+        }
       />
 
       <PrintJobModal
@@ -637,10 +686,12 @@ export default function App() {
         files={files}
         printers={printers}
         initialFileId={printTargetFileId}
+        initialHostFile={printTargetHostFile}
         initialPrinterId={printTargetPrinterId}
         onClose={() => setPrintModalOpen(false)}
         onSubmitJob={submitPrintJob}
         onBrowserPrintFile={handleBrowserPrint}
+        onBrowserPrintHostFile={handleBrowserPrintHost}
       />
     </div>
   );

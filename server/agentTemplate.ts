@@ -313,8 +313,18 @@ function connectAgent() {
     }
   };
 
+  socket.setTimeout(10_000);
+  socket.on('timeout', () => {
+    if (!handshakeDone) {
+      console.error('Connection timed out reaching', config.server);
+      console.error('Tip: On Linux host, allow port 3000 with: sudo ufw allow 3000/tcp');
+      socket.destroy();
+    }
+  });
+
   const onConnectEvent = isTls ? 'secureConnect' : 'connect';
   socket.on(onConnectEvent, () => {
+    socket.setTimeout(0);
     const req = [
       'GET /ws HTTP/1.1',
       'Host: ' + baseUrl.host,
@@ -441,6 +451,9 @@ function connectAgent() {
             }
           } else if (msg.type === 'error') {
             console.error('Server error:', msg.message);
+            if (/token/i.test(msg.message || '')) {
+              console.error('Tip: Click "Generate Pairing Token" in Printers & Queue and pass --token <TOKEN>.');
+            }
           }
         } catch {
           // ignore malformed JSON
@@ -467,6 +480,9 @@ function connectAgent() {
   socket.on('close', cleanupAndRetry);
   socket.on('error', (err) => {
     console.error('Socket error:', err.message);
+    if (err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || err.code === 'EHOSTUNREACH') {
+      console.error('Tip: Make sure the Linux host server is running and port 3000 is allowed (sudo ufw allow 3000/tcp).');
+    }
     cleanupAndRetry();
   });
 }

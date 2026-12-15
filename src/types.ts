@@ -122,8 +122,51 @@ export interface AppUpdateStatus {
   detail: string;
 }
 
+export interface HostShare {
+  id: string;
+  label: string;
+  rootPath: string;
+  addedByDevice: string;
+  createdAt: string;
+  exists?: boolean;
+}
+
+export interface HostFolderEntry {
+  name: string;
+  relativePath: string;
+  modifiedAt: string;
+}
+
+export interface HostFileEntry {
+  shareId: string;
+  name: string;
+  relativePath: string;
+  mimeType: string;
+  extension: string;
+  category: FileCategory;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface HostShareBrowseResult {
+  share: HostShare;
+  currentPath: string;
+  breadcrumbs: Array<{ label: string; relativePath: string }>;
+  folders: HostFolderEntry[];
+  files: HostFileEntry[];
+}
+
+export interface HostFsPickerResult {
+  currentPath: string;
+  parentPath: string | null;
+  homePath: string;
+  roots: string[];
+  directories: Array<{ name: string; fullPath: string }>;
+}
+
 export interface WorkspaceSnapshot {
   files: SharedFile[];
+  hostShares: HostShare[];
   devices: ConnectedDevice[];
   printers: PrinterTarget[];
   printJobs: PrintJob[];
@@ -160,6 +203,7 @@ export type WsServerMessage =
   | { type: 'snapshot'; data: WorkspaceSnapshot }
   | { type: 'file:added'; file: SharedFile }
   | { type: 'file:deleted'; fileId: string }
+  | { type: 'host-shares:updated'; hostShares: HostShare[] }
   | { type: 'devices:updated'; devices: ConnectedDevice[] }
   | { type: 'printers:updated'; printers: PrinterTarget[] }
   | { type: 'print:updated'; job: PrintJob }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   FileCategory,
+  HostShare,
   PrintJob,
   PrinterTarget,
   SharedFile,
@@ -18,6 +19,7 @@ export interface PersistedSecurityConfig {
 
 export interface PersistedState {
   files: SharedFile[];
+  hostShares: HostShare[];
   networkPrinters: PrinterTarget[];
   printJobs: PrintJob[];
   security: PersistedSecurityConfig;
@@ -142,6 +144,49 @@ export function classifyFile(filename: string, mimeType: string): {
   return { extension: ext || 'bin', category: 'other' };
 }
 
+const MIME_MAP: Record<string, string> = {
+  pdf: 'application/pdf',
+  txt: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  xml: 'application/xml; charset=utf-8',
+  yaml: 'text/yaml; charset=utf-8',
+  yml: 'text/yaml; charset=utf-8',
+  ini: 'text/plain; charset=utf-8',
+  conf: 'text/plain; charset=utf-8',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  zip: 'application/zip',
+  gz: 'application/gzip',
+  tar: 'application/x-tar',
+  '7z': 'application/x-7z-compressed',
+  rar: 'application/vnd.rar',
+  iso: 'application/x-iso9660-image',
+};
+
+export function guessMimeType(filename: string): string {
+  const ext = path.extname(filename).replace(/^\./, '').toLowerCase();
+  return MIME_MAP[ext] || 'application/octet-stream';
+}
+
 export async function computeSha256(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
@@ -156,6 +201,7 @@ export function loadState(defaultHostName: string): PersistedState {
   cleanupStaleStaging();
   const defaults: PersistedState = {
     files: [],
+    hostShares: [],
     networkPrinters: [],
     printJobs: [],
     security: {
@@ -183,6 +229,14 @@ export function loadState(defaultHostName: string): PersistedState {
       }
     });
 
+    const validHostShares = (Array.isArray(parsed.hostShares) ? parsed.hostShares : []).filter(
+      (s) =>
+        s &&
+        typeof s.id === 'string' &&
+        typeof s.label === 'string' &&
+        typeof s.rootPath === 'string'
+    );
+
     const loadedLimit = parsed.security?.maxFileSizeMb;
     const normalizedLimit =
       typeof loadedLimit === 'number' && loadedLimit >= 10
@@ -193,6 +247,7 @@ export function loadState(defaultHostName: string): PersistedState {
 
     return {
       files: validFiles,
+      hostShares: validHostShares,
       networkPrinters: Array.isArray(parsed.networkPrinters)
         ? parsed.networkPrinters
         : [],

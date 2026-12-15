@@ -8,6 +8,7 @@ import {
   FileImage,
   FileText,
   Film,
+  HardDrive,
   Pause,
   Play,
   Printer,
@@ -16,7 +17,14 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import type { FileCategory, SharedFile } from '../types.ts';
+import type {
+  FileCategory,
+  HostFileEntry,
+  HostFsPickerResult,
+  HostShare,
+  HostShareBrowseResult,
+  SharedFile,
+} from '../types.ts';
 import type { UploadTask } from '../hooks/useLanWorkspace.ts';
 import {
   categoryLabel,
@@ -24,9 +32,12 @@ import {
   formatRelativeTime,
   isPreviewableFile,
 } from '../utils/format.ts';
+import { HostFoldersBrowser } from './HostFoldersBrowser.tsx';
 
 interface FilesViewProps {
   files: SharedFile[];
+  hostShares: HostShare[];
+  hostHostname: string;
   uploads: UploadTask[];
   maxFileSizeMb: number;
   loading: boolean;
@@ -38,6 +49,13 @@ interface FilesViewProps {
   onDeleteFile: (fileId: string) => Promise<void>;
   onPreviewFile: (file: SharedFile) => void;
   onPrintFile: (file: SharedFile) => void;
+  onBrowseHostFilesystem: (dirPath?: string) => Promise<HostFsPickerResult>;
+  onLinkHostShare: (folderPath: string, label?: string) => Promise<HostShare>;
+  onUnlinkHostShare: (shareId: string) => Promise<void>;
+  onBrowseHostShare: (shareId: string, relativePath?: string) => Promise<HostShareBrowseResult>;
+  onDownloadHostFile: (file: HostFileEntry) => Promise<void>;
+  onPreviewHostFile: (file: HostFileEntry, shareLabel: string) => void;
+  onPrintHostFile: (file: HostFileEntry) => void;
 }
 
 const CATEGORY_TABS: Array<{ id: 'all' | FileCategory; label: string }> = [
@@ -69,6 +87,8 @@ function renderCategoryIcon(category: FileCategory) {
 
 export function FilesView({
   files,
+  hostShares,
+  hostHostname,
   uploads,
   maxFileSizeMb,
   loading,
@@ -80,7 +100,15 @@ export function FilesView({
   onDeleteFile,
   onPreviewFile,
   onPrintFile,
+  onBrowseHostFilesystem,
+  onLinkHostShare,
+  onUnlinkHostShare,
+  onBrowseHostShare,
+  onDownloadHostFile,
+  onPreviewHostFile,
+  onPrintHostFile,
 }: FilesViewProps) {
+  const [sourceMode, setSourceMode] = useState<'vault' | 'host-folders'>('vault');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | FileCategory>('all');
   const [isDragging, setIsDragging] = useState(false);
@@ -139,7 +167,59 @@ export function FilesView({
 
   return (
     <div className="space-y-6">
-      {/* Drag and Drop Upload Surface */}
+      {/* Mode Switcher: Uploaded Vault vs Zero-Copy Host Folders */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-[#0D182E] border border-[#1E3054] rounded-lg self-start">
+          <button
+            type="button"
+            onClick={() => setSourceMode('vault')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              sourceMode === 'vault'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>Uploaded Vault</span>
+            <span className="font-mono tabular-nums opacity-80">{files.length}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSourceMode('host-folders')}
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              sourceMode === 'host-folders'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <HardDrive className="w-3.5 h-3.5" />
+            <span>Host Folders (Zero-Copy)</span>
+            <span className="font-mono tabular-nums opacity-80">{hostShares.length}</span>
+          </button>
+        </div>
+
+        <span className="text-xs text-slate-400">
+          {sourceMode === 'vault'
+            ? 'Files uploaded from LAN devices live in data/vault/'
+            : 'Streams directly from host disk folders without copying'}
+        </span>
+      </div>
+
+      {sourceMode === 'host-folders' ? (
+        <HostFoldersBrowser
+          hostShares={hostShares}
+          hostHostname={hostHostname}
+          onBrowseHostFilesystem={onBrowseHostFilesystem}
+          onLinkHostShare={onLinkHostShare}
+          onUnlinkHostShare={onUnlinkHostShare}
+          onBrowseHostShare={onBrowseHostShare}
+          onDownloadHostFile={onDownloadHostFile}
+          onPreviewHostFile={onPreviewHostFile}
+          onPrintHostFile={onPrintHostFile}
+        />
+      ) : (
+        <>
+          {/* Drag and Drop Upload Surface */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -476,6 +556,8 @@ export function FilesView({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

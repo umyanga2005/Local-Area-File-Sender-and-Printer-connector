@@ -13,7 +13,14 @@ interface DownloadTicket {
   expiresAt: number;
 }
 
+interface HostFileTicket {
+  shareId: string;
+  relativePath: string;
+  expiresAt: number;
+}
+
 const downloadTickets = new Map<string, DownloadTicket>();
+const hostFileTickets = new Map<string, HostFileTicket>();
 const agentPairingTokens = new Map<string, number>();
 
 export function getEnvPin(): string {
@@ -131,6 +138,34 @@ export function consumeDownloadTicket(ticket: string, fileId: string): boolean {
   downloadTickets.delete(ticket);
   if (record.expiresAt < Date.now()) return false;
   return record.fileId === fileId;
+}
+
+export function issueHostFileTicket(shareId: string, relativePath: string): string {
+  const now = Date.now();
+  for (const [key, item] of hostFileTickets.entries()) {
+    if (item.expiresAt < now) {
+      hostFileTickets.delete(key);
+    }
+  }
+  const ticket = crypto.randomUUID();
+  hostFileTickets.set(ticket, {
+    shareId,
+    relativePath,
+    expiresAt: now + 60_000,
+  });
+  return ticket;
+}
+
+export function consumeHostFileTicket(
+  ticket: string,
+  shareId: string,
+  relativePath: string
+): boolean {
+  const record = hostFileTickets.get(ticket);
+  if (!record) return false;
+  hostFileTickets.delete(ticket);
+  if (record.expiresAt < Date.now()) return false;
+  return record.shareId === shareId && record.relativePath === relativePath;
 }
 
 export function issueAgentPairingToken(): string {

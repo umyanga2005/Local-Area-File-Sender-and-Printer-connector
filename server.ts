@@ -34,12 +34,21 @@ import {
   probeTcpEndpoint,
 } from './server/printers.ts';
 import {
+  browseHostFilesystem,
+  createHostShareRecord,
+  listHostShareContents,
+  normalizeRelativePath,
+  resolveHostShareTarget,
+} from './server/hostShares.ts';
+import {
   consumeDownloadTicket,
+  consumeHostFileTicket,
   getEnvPin,
   hashPin,
   isPinRequired,
   issueAgentPairingToken,
   issueDownloadTicket,
+  issueHostFileTicket,
   issueSessionToken,
   revokeAllSessions,
   verifyAgentAuth,
@@ -50,6 +59,7 @@ import {
   VAULT_DIR,
   classifyFile,
   computeSha256,
+  guessMimeType,
   loadState,
   resolveStagingPath,
   resolveVaultPath,
@@ -145,10 +155,18 @@ function buildConnectedDevices(): ConnectedDevice[] {
   return list;
 }
 
+function buildHostSharesWithStatus() {
+  return state.hostShares.map((share) => ({
+    ...share,
+    exists: fs.existsSync(share.rootPath),
+  }));
+}
+
 async function buildSnapshot(authenticated: boolean): Promise<WorkspaceSnapshot> {
   const networkInterfaces = await getLanInterfaces(PORT);
   return {
     files: state.files,
+    hostShares: buildHostSharesWithStatus(),
     devices: buildConnectedDevices(),
     printers: buildAllPrinters(),
     printJobs: state.printJobs,
@@ -667,6 +685,146 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+  // Zero-copy host folder sharing (read-only direct streaming, unlink-only removal)
+  app.get('/api/host-fs/browse', requireAuth, async (req, res) => {
+    const requestedPath = typeof req.query.path === 'string' ? req.query.path : undefined;
+    try {
+      const result = await browseHostFilesystem(requestedPath);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to inspect host folder.',
+      });
+    }
+  });
+
+  app.post('/api/host-shares', requireAuth, async (req, res) => {
+    const folderPath = typeof req.body?.path === 'string' ? req.body.path : '';
+    const customLabel = typeof req.body?.label === 'string' ? req.body.label : undefined;
+    const deviceName =
+      typeof req.body?.deviceName === 'string' && req.body.deviceName.trim()
+        ? req.body.deviceName.trim()
+        : HOST_HOSTNAME;
+
+    try {
+      const share = await createHostShareRecord(folderPath, customLabel, deviceName);
+      const existing = state.hostShares.find((s) => s.rootPath === share.rootPath);
+      if (existing) {
+        if (customLabel && customLabel.trim()) {
+          existing.label = customLabel.trim().slice(0, 80);
+          saveState(state);
+          const list = buildHostSharesWithStatus();
+          broadcast({ type: 'host-shares:updated', hostShares: list });
+        }
+        res.status(200).json({ share: existing, hostShares: buildHostSharesWithStatus() });
+        return;
+      }
+
+      state.hostShares.unshift(share);
+      saveState(state);
+      const list = buildHostSharesWithStatus();
+      broadcast({ type: 'host-shares:updated', hostShares: list });
+      res.status(201).json({ share, hostShares: list });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not link host folder.',
+      });
+    }
+  });
+
+  app.delete('/api/host-shares/:id', requireAuth, (req, res) => {
+    const idx = state.hostShares.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Shared host folder not found.' });
+      return;
+    }
+    // Unlink registry entry only — never delete files on the host disk
+    state.hostShares.splice(idx, 1);
+    saveState(state);
+    const list = buildHostSharesWithStatus();
+    broadcast({ type: 'host-shares:updated', hostShares: list });
+    res.json({ ok: true, hostShares: list });
+  });
+
+  app.get('/api/host-shares/:id/browse', requireAuth, async (req, res) => {
+    const share = state.hostShares.find((s) => s.id === req.params.id);
+    if (!share) {
+      res.status(404).json({ error: 'Shared host folder not found.' });
+      return;
+    }
+    const relPath = typeof req.query.path === 'string' ? req.query.path : '';
+    try {
+      const result = await listHostShareContents(share, relPath);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not browse host folder.',
+      });
+    }
+  });
+
+  app.post('/api/host-shares/:id/download-ticket', requireAuth, async (req, res) => {
+    const share = state.hostShares.find((s) => s.id === req.params.id);
+    if (!share) {
+      res.status(404).json({ error: 'Shared host folder not found.' });
+      return;
+    }
+    const rawPath = typeof req.body?.path === 'string' ? req.body.path : '';
+    try {
+      const { cleanRelativePath } = await resolveHostShareTarget(share, rawPath, 'file');
+      const ticket = issueHostFileTicket(share.id, cleanRelativePath);
+      res.json({ ticket });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid host file selection.',
+      });
+    }
+  });
+
+  app.get('/api/host-shares/:id/download', async (req, res) => {
+    const share = state.hostShares.find((s) => s.id === req.params.id);
+    if (!share) {
+      res.status(404).json({ error: 'Shared host folder not found.' });
+      return;
+    }
+
+    const rawRelPath = typeof req.query.path === 'string' ? req.query.path : '';
+    let cleanRelPath = '';
+    try {
+      cleanRelPath = normalizeRelativePath(rawRelPath);
+    } catch {
+      res.status(400).json({ error: 'Invalid file path.' });
+      return;
+    }
+
+    const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const authed =
+      isRequestAuthenticated(req) ||
+      (ticket.length > 0 && consumeHostFileTicket(ticket, share.id, cleanRelPath));
+
+    if (!authed) {
+      res.status(401).json({ error: 'Unauthorized host file access.' });
+      return;
+    }
+
+    try {
+      const { targetReal } = await resolveHostShareTarget(share, cleanRelPath, 'file');
+      const fileName = path.basename(targetReal);
+      const inline = req.query.inline === '1';
+      const encodedName = encodeURIComponent(fileName);
+      res.setHeader('Content-Type', guessMimeType(fileName));
+      res.setHeader(
+        'Content-Disposition',
+        `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"; filename*=UTF-8''${encodedName}`
+      );
+      res.sendFile(targetReal);
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : 'Host file not found.',
+      });
+    }
+  });
+
   // Printers endpoints
   app.post('/api/printers/rescan', requireAuth, async (_req, res) => {
     await refreshPrinters();
@@ -781,20 +939,18 @@ async function startServer(): Promise<void> {
     res.json({ printers });
   });
 
-  // Print jobs
+  // Print jobs (supports both Shared Vault files and Zero-Copy Host Folder files)
   app.post('/api/print-jobs', requireAuth, async (req, res) => {
     const fileId = typeof req.body?.fileId === 'string' ? req.body.fileId : '';
+    const hostShareId =
+      typeof req.body?.hostShareId === 'string' ? req.body.hostShareId : '';
+    const hostRelativePath =
+      typeof req.body?.hostRelativePath === 'string' ? req.body.hostRelativePath : '';
     const printerId = typeof req.body?.printerId === 'string' ? req.body.printerId : '';
     const submittedBy =
       typeof req.body?.submittedBy === 'string' && req.body.submittedBy.trim()
         ? req.body.submittedBy.trim().slice(0, 64)
         : 'LAN User';
-
-    const file = state.files.find((f) => f.id === fileId);
-    if (!file) {
-      res.status(404).json({ error: 'File not found in shared vault.' });
-      return;
-    }
 
     const printer = buildAllPrinters().find((p) => p.id === printerId);
     if (!printer) {
@@ -802,16 +958,50 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    let filePath: string;
-    try {
-      filePath = resolveVaultPath(file.storedName);
-    } catch {
-      res.status(400).json({ error: 'Invalid stored file path.' });
-      return;
-    }
-    if (!fs.existsSync(filePath)) {
-      res.status(404).json({ error: 'File missing on disk.' });
-      return;
+    let jobFileId = '';
+    let jobFileName = '';
+    let jobFileSize = 0;
+    let filePath = '';
+    let hostOrigin: { shareId: string; relativePath: string } | null = null;
+
+    if (hostShareId && hostRelativePath) {
+      const share = state.hostShares.find((s) => s.id === hostShareId);
+      if (!share) {
+        res.status(404).json({ error: 'Shared host folder not found.' });
+        return;
+      }
+      try {
+        const resolved = await resolveHostShareTarget(share, hostRelativePath, 'file');
+        filePath = resolved.targetReal;
+        jobFileName = path.basename(resolved.targetReal);
+        jobFileSize = resolved.stat.size;
+        jobFileId = `host:${share.id}:${resolved.cleanRelativePath}`;
+        hostOrigin = { shareId: share.id, relativePath: resolved.cleanRelativePath };
+      } catch (err) {
+        res.status(404).json({
+          error: err instanceof Error ? err.message : 'Host file not found.',
+        });
+        return;
+      }
+    } else {
+      const file = state.files.find((f) => f.id === fileId);
+      if (!file) {
+        res.status(404).json({ error: 'File not found in shared vault.' });
+        return;
+      }
+      try {
+        filePath = resolveVaultPath(file.storedName);
+      } catch {
+        res.status(400).json({ error: 'Invalid stored file path.' });
+        return;
+      }
+      if (!fs.existsSync(filePath)) {
+        res.status(404).json({ error: 'File missing on disk.' });
+        return;
+      }
+      jobFileId = file.id;
+      jobFileName = file.originalName;
+      jobFileSize = file.sizeBytes;
     }
 
     const copies = Math.max(1, Math.min(99, Number(req.body?.copies) || 1));
@@ -825,9 +1015,9 @@ async function startServer(): Promise<void> {
     const now = new Date().toISOString();
     const job: PrintJob = {
       id: crypto.randomUUID(),
-      fileId: file.id,
-      fileName: file.originalName,
-      fileSizeBytes: file.sizeBytes,
+      fileId: jobFileId,
+      fileName: jobFileName,
+      fileSizeBytes: jobFileSize,
       printerId: printer.id,
       printerName: printer.name,
       printerSourceType: printer.sourceType,
@@ -895,14 +1085,26 @@ async function startServer(): Promise<void> {
             return;
           }
 
-          const ticket = issueDownloadTicket(file.id);
-          agent.ws.send(
+          let downloadPath = '';
+          if (hostOrigin) {
+            const ticket = issueHostFileTicket(
+              hostOrigin.shareId,
+              hostOrigin.relativePath
+            );
+            downloadPath = `/api/host-shares/${encodeURIComponent(hostOrigin.shareId)}/download?path=${encodeURIComponent(hostOrigin.relativePath)}&ticket=${ticket}`;
+          } else {
+            const ticket = issueDownloadTicket(jobFileId);
+            downloadPath = `/api/files/${jobFileId}/download?ticket=${ticket}`;
+          }
+
+          safeWsSend(
+            agent.ws,
             JSON.stringify({
               type: 'bridge:print_job',
               jobId: job.id,
-              fileId: file.id,
-              fileName: file.originalName,
-              downloadPath: `/api/files/${file.id}/download?ticket=${ticket}`,
+              fileId: jobFileId,
+              fileName: jobFileName,
+              downloadPath,
               osDriverName: printer.osDriverName || printer.name,
               copies: job.copies,
               orientation: job.orientation,

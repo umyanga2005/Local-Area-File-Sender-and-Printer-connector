@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AppUpdateStatus,
   ConnectedDevice,
+  HostFileEntry,
+  HostFsPickerResult,
+  HostShare,
+  HostShareBrowseResult,
   PrintJob,
   PrinterTarget,
   SecurityStatus,
@@ -215,6 +219,13 @@ export function useLanWorkspace() {
       if (msg.type === 'update:status') {
         setUpdateStatus(msg.status);
         setSnapshot((prev) => (prev ? { ...prev, updateStatus: msg.status } : prev));
+        return;
+      }
+
+      if (msg.type === 'host-shares:updated') {
+        setSnapshot((prev) =>
+          prev ? { ...prev, hostShares: msg.hostShares } : prev
+        );
       }
     };
 
@@ -721,7 +732,9 @@ export function useLanWorkspace() {
 
   const submitPrintJob = useCallback(
     async (payload: {
-      fileId: string;
+      fileId?: string;
+      hostShareId?: string;
+      hostRelativePath?: string;
       printerId: string;
       copies: number;
       orientation: 'portrait' | 'landscape';
@@ -739,6 +752,128 @@ export function useLanWorkspace() {
       const data = (await res.json()) as { job?: PrintJob; error?: string };
       if (!res.ok) throw new Error(data.error || 'Failed to queue print job.');
       return data.job;
+    },
+    [authHeaders]
+  );
+
+  const browseHostFilesystem = useCallback(
+    async (dirPath?: string): Promise<HostFsPickerResult> => {
+      const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+      const res = await fetch(`/api/host-fs/browse${qs}`, {
+        headers: authHeaders(),
+      });
+      const data = (await res.json()) as HostFsPickerResult & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not browse host folder.');
+      return data;
+    },
+    [authHeaders]
+  );
+
+  const linkHostShare = useCallback(
+    async (folderPath: string, label?: string): Promise<HostShare> => {
+      const res = await fetch('/api/host-shares', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({
+          path: folderPath,
+          label,
+          deviceName: deviceNameRef.current,
+        }),
+      });
+      const data = (await res.json()) as {
+        share?: HostShare;
+        hostShares?: HostShare[];
+        error?: string;
+      };
+      if (!res.ok || !data.share) {
+        throw new Error(data.error || 'Could not link host folder.');
+      }
+      if (data.hostShares) {
+        setSnapshot((prev) =>
+          prev ? { ...prev, hostShares: data.hostShares! } : prev
+        );
+      }
+      return data.share;
+    },
+    [authHeaders]
+  );
+
+  const unlinkHostShare = useCallback(
+    async (shareId: string) => {
+      const res = await fetch(`/api/host-shares/${encodeURIComponent(shareId)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      const data = (await res.json()) as { hostShares?: HostShare[]; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not unlink folder.');
+      if (data.hostShares) {
+        setSnapshot((prev) =>
+          prev ? { ...prev, hostShares: data.hostShares! } : prev
+        );
+      }
+    },
+    [authHeaders]
+  );
+
+  const browseHostShare = useCallback(
+    async (shareId: string, relativePath = ''): Promise<HostShareBrowseResult> => {
+      const qs = relativePath ? `?path=${encodeURIComponent(relativePath)}` : '';
+      const res = await fetch(
+        `/api/host-shares/${encodeURIComponent(shareId)}/browse${qs}`,
+        { headers: authHeaders() }
+      );
+      const data = (await res.json()) as HostShareBrowseResult & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not list folder contents.');
+      return data;
+    },
+    [authHeaders]
+  );
+
+  const downloadHostFile = useCallback(
+    async (file: HostFileEntry) => {
+      const res = await fetch(
+        `/api/host-shares/${encodeURIComponent(file.shareId)}/download-ticket`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ path: file.relativePath }),
+        }
+      );
+      if (!res.ok) {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(d.error || 'Could not authorize host file download.');
+      }
+      const { ticket } = (await res.json()) as { ticket: string };
+      const a = document.createElement('a');
+      a.href = `/api/host-shares/${encodeURIComponent(file.shareId)}/download?path=${encodeURIComponent(file.relativePath)}&ticket=${encodeURIComponent(ticket)}`;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    },
+    [authHeaders]
+  );
+
+  const fetchHostPreviewBlobUrl = useCallback(
+    async (file: HostFileEntry): Promise<{ url: string; textContent?: string }> => {
+      const res = await fetch(
+        `/api/host-shares/${encodeURIComponent(file.shareId)}/download?path=${encodeURIComponent(file.relativePath)}&inline=1`,
+        { headers: authHeaders() }
+      );
+      if (!res.ok) throw new Error('Failed to load host file preview.');
+      const mime = (file.mimeType || '').toLowerCase();
+      const isText =
+        mime.startsWith('text/') ||
+        ['txt', 'md', 'csv', 'json', 'xml', 'yaml', 'yml', 'log', 'ini', 'conf'].includes(
+          file.extension
+        );
+      if (isText) {
+        const text = await res.text();
+        return { url: '', textContent: text.slice(0, 120_000) };
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      return { url };
     },
     [authHeaders]
   );
@@ -892,6 +1027,12 @@ export function useLanWorkspace() {
     downloadFile,
     fetchPreviewBlobUrl,
     deleteFile,
+    browseHostFilesystem,
+    linkHostShare,
+    unlinkHostShare,
+    browseHostShare,
+    downloadHostFile,
+    fetchHostPreviewBlobUrl,
     rescanPrinters,
     addNetworkPrinter,
     probePrinter,
