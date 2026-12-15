@@ -38,6 +38,7 @@ interface FilesViewProps {
   files: SharedFile[];
   hostShares: HostShare[];
   hostHostname: string;
+  isHostClient: boolean;
   uploads: UploadTask[];
   maxFileSizeMb: number;
   loading: boolean;
@@ -89,6 +90,7 @@ export function FilesView({
   files,
   hostShares,
   hostHostname,
+  isHostClient,
   uploads,
   maxFileSizeMb,
   loading,
@@ -209,6 +211,7 @@ export function FilesView({
         <HostFoldersBrowser
           hostShares={hostShares}
           hostHostname={hostHostname}
+          isHostClient={isHostClient}
           onBrowseHostFilesystem={onBrowseHostFilesystem}
           onLinkHostShare={onLinkHostShare}
           onUnlinkHostShare={onUnlinkHostShare}

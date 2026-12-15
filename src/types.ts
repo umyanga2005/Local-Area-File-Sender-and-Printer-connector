@@ -93,6 +93,8 @@ export interface SecurityStatus {
   pinRequired: boolean;
   pinConfiguredViaEnv: boolean;
   authenticated: boolean;
+  isHostClient: boolean;
+  ownerName: string;
   hostDisplayName: string;
   maxFileSizeMb: number;
 }
@@ -178,6 +180,8 @@ export interface WorkspaceSnapshot {
   hostHostname: string;
   osSpoolerAvailable: boolean;
   osSpoolerMessage: string;
+  isHostClient: boolean;
+  ownerName: string;
   security: SecurityStatus;
   updateStatus?: AppUpdateStatus;
 }

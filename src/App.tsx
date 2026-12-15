@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   BookOpen,
@@ -23,6 +23,7 @@ import { PinGate } from './components/PinGate.tsx';
 import { PrintJobModal } from './components/PrintJobModal.tsx';
 import { PrintersView } from './components/PrintersView.tsx';
 import { SetupDocsView } from './components/SetupDocsView.tsx';
+import { SYSTEM_BRAND_NAME, SYSTEM_OWNER } from './constants/branding.ts';
 import { useLanWorkspace } from './hooks/useLanWorkspace.ts';
 import type { HostFileEntry, SharedFile } from './types.ts';
 
@@ -147,10 +148,18 @@ export default function App() {
   const handleBrowserPrintHost = (file: HostFileEntry) =>
     runBrowserPrintLoader(() => fetchHostPreviewBlobUrl(file));
 
+  const isHostClient = Boolean(security?.isHostClient ?? snapshot?.isHostClient ?? false);
+
+  useEffect(() => {
+    if (!isHostClient && activeTab !== 'files' && activeTab !== 'printers') {
+      setActiveTab('files');
+    }
+  }, [activeTab, isHostClient]);
+
   if (connectionState === 'locked') {
     return (
       <PinGate
-        hostDisplayName={security?.hostDisplayName || 'LocalBridge LAN'}
+        hostDisplayName={security?.hostDisplayName || SYSTEM_BRAND_NAME}
         initialDeviceName={deviceName}
         onUnlock={unlockWithPin}
       />
@@ -164,13 +173,14 @@ export default function App() {
   const devices = snapshot?.devices ?? [];
   const networkInterfaces = snapshot?.networkInterfaces ?? [];
   const hostDisplayName =
-    security?.hostDisplayName || snapshot?.hostHostname || 'LocalBridge LAN';
+    security?.hostDisplayName || snapshot?.hostHostname || SYSTEM_BRAND_NAME;
 
-  const navItems: Array<{
+  const allNavItems: Array<{
     id: WorkspaceTab;
     label: string;
     count?: number;
     icon: React.ReactNode;
+    hostOnly?: boolean;
   }> = [
     {
       id: 'files',
@@ -189,27 +199,34 @@ export default function App() {
       label: 'Connected Devices',
       count: devices.length,
       icon: <Laptop className="w-4 h-4 shrink-0" />,
+      hostOnly: true,
     },
     {
       id: 'access',
       label: 'LAN Access & PIN',
       icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+      hostOnly: true,
     },
     {
       id: 'docs',
       label: 'Setup & Docs',
       count: updateStatus?.updateAvailable ? 1 : undefined,
       icon: <BookOpen className="w-4 h-4 shrink-0" />,
+      hostOnly: true,
     },
   ];
 
+  const navItems = allNavItems.filter((item) => isHostClient || !item.hostOnly);
+
   const isUpdatingNow =
-    updateStatus?.state === 'pulling' ||
-    updateStatus?.state === 'installing' ||
-    updateStatus?.state === 'building' ||
-    updateStatus?.state === 'restarting';
+    isHostClient &&
+    (updateStatus?.state === 'pulling' ||
+      updateStatus?.state === 'installing' ||
+      updateStatus?.state === 'building' ||
+      updateStatus?.state === 'restarting');
 
   const showUpdateNotification =
+    isHostClient &&
     Boolean(updateStatus?.updateAvailable) &&
     dismissedUpdateCommit !== updateStatus?.latestCommit &&
     !isUpdatingNow;
@@ -300,9 +317,12 @@ export default function App() {
         }`}
       >
         <div>
-          <div className="h-16 px-5 border-b border-[#1E3054] flex items-center justify-between">
-            <span className="text-base font-bold tracking-tight text-slate-50 whitespace-nowrap truncate">
-              LocalBridge LAN
+          <div className="h-16 px-5 border-b border-[#1E3054] flex items-center justify-between gap-2">
+            <span
+              title={SYSTEM_BRAND_NAME}
+              className="text-sm font-bold tracking-tight text-slate-50 whitespace-nowrap truncate"
+            >
+              {SYSTEM_BRAND_NAME}
             </span>
             <button
               type="button"
@@ -383,6 +403,9 @@ export default function App() {
           </div>
           <div className="text-xs text-slate-400 truncate">
             This PC: <span className="text-slate-200 font-medium">{deviceName}</span>
+          </div>
+          <div className="text-xs text-slate-400 truncate select-none">
+            Owner: <span className="text-slate-200 font-medium">{SYSTEM_OWNER}</span>
           </div>
         </div>
       </aside>
@@ -467,7 +490,7 @@ export default function App() {
                 <RefreshCw className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
                 <div className="min-w-0">
                   <div className="font-semibold text-slate-50">
-                    Updating LocalBridge LAN from GitHub
+                    Updating {SYSTEM_BRAND_NAME} from GitHub
                   </div>
                   <div className="text-xs text-slate-300 truncate">
                     {updateStatus.detail}
@@ -584,6 +607,7 @@ export default function App() {
               files={files}
               hostShares={hostShares}
               hostHostname={hostDisplayName}
+              isHostClient={isHostClient}
               uploads={uploads}
               maxFileSizeMb={security?.maxFileSizeMb ?? 10240}
               loading={!snapshot && connectionState !== 'connected'}
@@ -625,7 +649,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'devices' && (
+          {isHostClient && activeTab === 'devices' && (
             <DevicesView
               devices={devices}
               currentDeviceName={deviceName}
@@ -635,7 +659,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'access' && security && (
+          {isHostClient && activeTab === 'access' && security && (
             <LanAccessView
               networkInterfaces={networkInterfaces}
               hostHostname={snapshot?.hostHostname || 'localhost'}
@@ -646,7 +670,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'docs' && (
+          {isHostClient && activeTab === 'docs' && (
             <SetupDocsView
               networkInterfaces={networkInterfaces}
               updateStatus={updateStatus}

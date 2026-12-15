@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, ArrowRight, ShieldCheck } from 'lucide-react';
+import { SYSTEM_BRAND_NAME } from '../constants/branding.ts';
 
 interface PinGateProps {
   hostDisplayName: string;
@@ -43,7 +44,7 @@ export function PinGate({
           </div>
           <div>
             <h1 className="text-lg font-semibold text-slate-50">
-              {hostDisplayName || 'LocalBridge LAN'}
+              {hostDisplayName || SYSTEM_BRAND_NAME}
             </h1>
             <p className="text-sm text-slate-400">
               PIN protection enabled on this local network

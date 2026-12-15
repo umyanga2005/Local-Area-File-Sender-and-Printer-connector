@@ -75,6 +75,18 @@ is_running() {
   "$NODE_BIN" -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1
 }
 
+stop_running() {
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -f "\$APP_DIR/server.ts" >/dev/null 2>&1 || true
+    pkill -f "tsx.*server.ts" >/dev/null 2>&1 || true
+  fi
+  sleep 0.8
+}
+
+if [ "\${1:-}" = "--restart" ]; then
+  stop_running
+fi
+
 if ! is_running; then
   nohup "$NODE_BIN" "\$APP_DIR/node_modules/tsx/dist/cli.mjs" "\$APP_DIR/server.ts" > "\$APP_DIR/data/server.log" 2>&1 &
   for _ in \$(seq 1 30); do
@@ -85,10 +97,12 @@ if ! is_running; then
   done
 fi
 
-if command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "http://localhost:3000" >/dev/null 2>&1 &
-else
-  echo "LocalBridge LAN is running at http://localhost:3000"
+if [ "\${1:-}" != "--no-browser" ] && [ "\${2:-}" != "--no-browser" ]; then
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+  else
+    echo "LocalBridge LAN is running at http://localhost:3000"
+  fi
 fi
 EOF
 chmod +x "$APP_DIR/launch-linux.sh"
@@ -114,6 +128,12 @@ if [ -d "$HOME/Desktop" ]; then
   if command -v gio >/dev/null 2>&1; then
     gio set "$HOME/Desktop/LocalBridge-LAN.desktop" metadata::trusted true >/dev/null 2>&1 || true
   fi
+fi
+
+# If an older LocalBridge server is already running, restart it with the newly built version
+if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
+  echo "Restarting running LocalBridge LAN server with updated build..."
+  "$APP_DIR/launch-linux.sh" --restart --no-browser
 fi
 
 LAN_IPS="$(hostname -I 2>/dev/null || true)"

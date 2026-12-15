@@ -63,3 +63,36 @@ export function normalizeClientIp(rawIp: string | undefined): string {
   if (rawIp === '::1') return '127.0.0.1';
   return rawIp;
 }
+
+export function isLocalHostAddress(
+  rawRemoteIp: string | undefined,
+  rawLocalIp?: string
+): boolean {
+  const remote = normalizeClientIp(rawRemoteIp);
+  if (
+    remote === '127.0.0.1' ||
+    remote === '::1' ||
+    remote.toLowerCase() === 'localhost'
+  ) {
+    return true;
+  }
+
+  if (rawLocalIp) {
+    const local = normalizeClientIp(rawLocalIp);
+    if (remote !== 'unknown' && remote === local) {
+      return true;
+    }
+  }
+
+  const ifaces = os.networkInterfaces();
+  for (const addrs of Object.values(ifaces)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (normalizeClientIp(addr.address) === remote) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}

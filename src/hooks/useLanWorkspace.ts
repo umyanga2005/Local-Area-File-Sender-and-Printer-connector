@@ -48,7 +48,7 @@ async function readJsonSafe<T>(res: Response, fallbackError: string): Promise<T>
   }
   if (trimmed.startsWith('<')) {
     throw new Error(
-      'Server returned a web page instead of API data. Restart LocalBridge LAN on the host if you recently updated.'
+      'Server returned a web page instead of API data. Restart DragonGroup LocalBridge LAN on the host if you recently updated.'
     );
   }
   try {

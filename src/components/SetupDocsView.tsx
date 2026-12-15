@@ -206,8 +206,8 @@ export function SetupDocsView({
             </h2>
           </div>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Host LocalBridge LAN on any computer on your network. Once running, every other
-            machine or phone on your LAN connects immediately using the local link below—no
+            Host DragonGroup LocalBridge LAN on any computer on your network. Once running, every
+            other machine or phone on your LAN connects immediately using the local link below—no
             software installation required on client devices.
           </p>
         </div>

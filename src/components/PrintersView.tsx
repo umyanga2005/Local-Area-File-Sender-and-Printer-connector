@@ -430,8 +430,8 @@ export function PrintersView({
               No LAN or driver printers connected yet
             </h4>
             <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-              Run LocalBridge on a PC with installed printer drivers, attach a Workstation
-              Print Bridge above, or add a Network IP / Virtual Test printer.
+              Run DragonGroup LocalBridge LAN on a PC with installed printer drivers, attach a
+              Workstation Print Bridge above, or add a Network IP / Virtual Test printer.
             </p>
           </div>
         ) : (

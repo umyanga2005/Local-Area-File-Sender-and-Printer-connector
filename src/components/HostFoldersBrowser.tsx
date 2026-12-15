@@ -38,6 +38,7 @@ import {
 interface HostFoldersBrowserProps {
   hostShares: HostShare[];
   hostHostname: string;
+  isHostClient: boolean;
   onBrowseHostFilesystem: (dirPath?: string) => Promise<HostFsPickerResult>;
   onLinkHostShare: (folderPath: string, label?: string) => Promise<HostShare>;
   onUnlinkHostShare: (shareId: string) => Promise<void>;
@@ -67,6 +68,7 @@ function renderCategoryIcon(category: FileCategory) {
 export function HostFoldersBrowser({
   hostShares,
   hostHostname,
+  isHostClient,
   onBrowseHostFilesystem,
   onLinkHostShare,
   onUnlinkHostShare,
@@ -232,14 +234,16 @@ export function HostFoldersBrowser({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={openLinkModal}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <FolderPlus className="w-4 h-4" />
-          <span>Link Host Folder</span>
-        </button>
+        {isHostClient && (
+          <button
+            type="button"
+            onClick={openLinkModal}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span>Link Host Folder</span>
+          </button>
+        )}
       </div>
 
       {actionError && (
@@ -261,17 +265,20 @@ export function HostFoldersBrowser({
                 No host folders linked yet
               </h3>
               <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-                Link a folder from {hostHostname} (such as Downloads, ISOs, or Media) to
-                stream files directly to every device on your network with zero duplicate copies.
+                {isHostClient
+                  ? `Link a folder from ${hostHostname} (such as Downloads, ISOs, or Media) to stream files directly to every device on your network with zero duplicate copies.`
+                  : `Folders shared from ${hostHostname} will appear here for read-only browsing, previewing, downloading, and printing.`}
               </p>
-              <button
-                type="button"
-                onClick={openLinkModal}
-                className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
-              >
-                <FolderPlus className="w-4 h-4" />
-                <span>Link First Folder</span>
-              </button>
+              {isHostClient && (
+                <button
+                  type="button"
+                  onClick={openLinkModal}
+                  className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
+                >
+                  <FolderPlus className="w-4 h-4" />
+                  <span>Link First Folder</span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="divide-y divide-[#1E3054]">
@@ -313,15 +320,17 @@ export function HostFoldersBrowser({
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Browse</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleUnlink(share)}
-                      title="Unlink folder from app (keeps original files intact)"
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#11203D] border border-[#1E3054] hover:text-red-300 hover:border-red-900/60 rounded-lg transition-colors whitespace-nowrap"
-                    >
-                      <Unlink className="w-3.5 h-3.5" />
-                      <span>Unlink</span>
-                    </button>
+                    {isHostClient && (
+                      <button
+                        type="button"
+                        onClick={() => void handleUnlink(share)}
+                        title="Unlink folder from app (keeps original files intact)"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#11203D] border border-[#1E3054] hover:text-red-300 hover:border-red-900/60 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        <span>Unlink</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -385,15 +394,17 @@ export function HostFoldersBrowser({
                   className="w-full pl-9 pr-3 py-2 text-sm bg-[#0D182E] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => void handleUnlink(activeShare)}
-                title="Unlink folder from app (keeps original files intact)"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-red-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Unlink className="w-3.5 h-3.5" />
-                <span>Unlink</span>
-              </button>
+              {isHostClient && (
+                <button
+                  type="button"
+                  onClick={() => void handleUnlink(activeShare)}
+                  title="Unlink folder from app (keeps original files intact)"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-red-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  <span>Unlink</span>
+                </button>
+              )}
             </div>
           </div>
 

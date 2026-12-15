@@ -19,7 +19,12 @@ import type {
   WsServerMessage,
 } from './src/types.ts';
 import { generatePrintAgentScript } from './server/agentTemplate.ts';
-import { getLanInterfaces, normalizeClientIp } from './server/network.ts';
+import {
+  getLanInterfaces,
+  isLocalHostAddress,
+  normalizeClientIp,
+} from './server/network.ts';
+import { SYSTEM_OWNER } from './src/constants/branding.ts';
 import {
   applyGitHubUpdate,
   checkForGitHubUpdates,
@@ -92,6 +97,7 @@ interface WsSession {
   ws: WebSocket;
   kind: 'browser' | 'print-bridge';
   authenticated: boolean;
+  isHostClient: boolean;
   deviceName: string;
   osLabel: string;
   ipAddress: string;
@@ -115,12 +121,18 @@ function isRequestAuthenticated(req: express.Request): boolean {
   return verifySessionToken(token);
 }
 
-function getSecurityStatus(authenticated: boolean): SecurityStatus {
+function isRequestFromHost(req: express.Request): boolean {
+  return isLocalHostAddress(req.socket.remoteAddress, req.socket.localAddress);
+}
+
+function getSecurityStatus(authenticated: boolean, isHostClient: boolean): SecurityStatus {
   const pinRequired = isPinRequired(state.security);
   return {
     pinRequired,
     pinConfiguredViaEnv: getEnvPin().length > 0,
     authenticated: pinRequired ? authenticated : true,
+    isHostClient,
+    ownerName: SYSTEM_OWNER,
     hostDisplayName: state.security.hostDisplayName,
     maxFileSizeMb: state.security.maxFileSizeMb,
   };
@@ -167,12 +179,15 @@ const githubTokenProvider: TokenProvider = {
   getSavedToken: () => state.security.githubToken,
 };
 
-async function buildSnapshot(authenticated: boolean): Promise<WorkspaceSnapshot> {
-  const networkInterfaces = await getLanInterfaces(PORT);
+async function buildSnapshot(
+  authenticated: boolean,
+  isHostClient: boolean
+): Promise<WorkspaceSnapshot> {
+  const networkInterfaces = isHostClient ? await getLanInterfaces(PORT) : [];
   return {
     files: state.files,
     hostShares: buildHostSharesWithStatus(),
-    devices: buildConnectedDevices(),
+    devices: isHostClient ? buildConnectedDevices() : [],
     printers: buildAllPrinters(),
     printJobs: state.printJobs,
     networkInterfaces,
@@ -180,8 +195,10 @@ async function buildSnapshot(authenticated: boolean): Promise<WorkspaceSnapshot>
     hostHostname: HOST_HOSTNAME,
     osSpoolerAvailable,
     osSpoolerMessage,
-    security: getSecurityStatus(authenticated),
-    updateStatus: getCurrentUpdateStatus(githubTokenProvider),
+    isHostClient,
+    ownerName: SYSTEM_OWNER,
+    security: getSecurityStatus(authenticated, isHostClient),
+    updateStatus: isHostClient ? getCurrentUpdateStatus(githubTokenProvider) : undefined,
   };
 }
 
@@ -199,11 +216,25 @@ function safeWsSend(ws: WebSocket, encoded: string): void {
 }
 
 function broadcast(msg: WsServerMessage): void {
+  const hostOnly = msg.type === 'devices:updated' || msg.type === 'update:status';
   const encoded = JSON.stringify(msg);
   for (const s of sessions.values()) {
-    if (s.authenticated) {
-      safeWsSend(s.ws, encoded);
-    }
+    if (!s.authenticated) continue;
+    if (hostOnly && !s.isHostClient) continue;
+    safeWsSend(s.ws, encoded);
+  }
+}
+
+function broadcastSecurityUpdated(): void {
+  for (const s of sessions.values()) {
+    if (!s.authenticated) continue;
+    safeWsSend(
+      s.ws,
+      JSON.stringify({
+        type: 'security:updated',
+        security: getSecurityStatus(true, s.isHostClient),
+      } satisfies WsServerMessage)
+    );
   }
 }
 
@@ -254,6 +285,17 @@ async function startServer(): Promise<void> {
     next();
   };
 
+  const requireHostOrigin: express.RequestHandler = (req, res, next) => {
+    if (!isRequestFromHost(req)) {
+      res.status(403).json({
+        error:
+          'Host-only control. Open DragonGroup LocalBridge LAN on the main host machine to access this page.',
+      });
+      return;
+    }
+    next();
+  };
+
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, hostname: HOST_HOSTNAME, port: PORT });
@@ -261,7 +303,7 @@ async function startServer(): Promise<void> {
 
   // Security & PIN endpoints
   app.get('/api/security/status', (req, res) => {
-    res.json(getSecurityStatus(isRequestAuthenticated(req)));
+    res.json(getSecurityStatus(isRequestAuthenticated(req), isRequestFromHost(req)));
   });
 
   app.post('/api/security/unlock', (req, res) => {
@@ -273,11 +315,11 @@ async function startServer(): Promise<void> {
     const token = issueSessionToken('lan-client');
     res.json({
       token,
-      security: getSecurityStatus(true),
+      security: getSecurityStatus(true, isRequestFromHost(req)),
     });
   });
 
-  app.post('/api/security/pin', requireAuth, (req, res) => {
+  app.post('/api/security/pin', requireAuth, requireHostOrigin, (req, res) => {
     if (getEnvPin().length > 0) {
       res.status(400).json({
         error: 'LAN_ACCESS_PIN is locked by server environment configuration.',
@@ -299,10 +341,10 @@ async function startServer(): Promise<void> {
       saveState(state);
       revokeAllSessions();
       const freshToken = issueSessionToken('lan-client');
-      broadcast({ type: 'security:updated', security: getSecurityStatus(true) });
+      broadcastSecurityUpdated();
       res.json({
         token: freshToken,
-        security: getSecurityStatus(true),
+        security: getSecurityStatus(true, true),
       });
       return;
     }
@@ -312,14 +354,14 @@ async function startServer(): Promise<void> {
     state.security.pinHash = '';
     saveState(state);
     revokeAllSessions();
-    broadcast({ type: 'security:updated', security: getSecurityStatus(true) });
+    broadcastSecurityUpdated();
     res.json({
       token: '',
-      security: getSecurityStatus(true),
+      security: getSecurityStatus(true, true),
     });
   });
 
-  app.post('/api/security/settings', requireAuth, (req, res) => {
+  app.post('/api/security/settings', requireAuth, requireHostOrigin, (req, res) => {
     const hostDisplayName =
       typeof req.body?.hostDisplayName === 'string'
         ? req.body.hostDisplayName.trim().slice(0, 64)
@@ -333,14 +375,14 @@ async function startServer(): Promise<void> {
       state.security.maxFileSizeMb = Math.round(maxFileSizeMb);
     }
     saveState(state);
-    const status = getSecurityStatus(true);
-    broadcast({ type: 'security:updated', security: status });
+    const status = getSecurityStatus(true, true);
+    broadcastSecurityUpdated();
     res.json(status);
   });
 
   // Workspace snapshot
-  app.get('/api/workspace', requireAuth, async (_req, res) => {
-    const snapshot = await buildSnapshot(true);
+  app.get('/api/workspace', requireAuth, async (req, res) => {
+    const snapshot = await buildSnapshot(true, isRequestFromHost(req));
     res.json(snapshot);
   });
 
@@ -690,8 +732,8 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Zero-copy host folder sharing (read-only direct streaming, unlink-only removal)
-  app.get('/api/host-fs/browse', requireAuth, async (req, res) => {
+  // Zero-copy host folder sharing (host manages links; all LAN clients have read-only browse/download/print)
+  app.get('/api/host-fs/browse', requireAuth, requireHostOrigin, async (req, res) => {
     const requestedPath = typeof req.query.path === 'string' ? req.query.path : undefined;
     try {
       const result = await browseHostFilesystem(requestedPath);
@@ -703,7 +745,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/host-shares', requireAuth, async (req, res) => {
+  app.post('/api/host-shares', requireAuth, requireHostOrigin, async (req, res) => {
     const folderPath = typeof req.body?.path === 'string' ? req.body.path : '';
     const customLabel = typeof req.body?.label === 'string' ? req.body.label : undefined;
     const deviceName =
@@ -737,7 +779,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.delete('/api/host-shares/:id', requireAuth, (req, res) => {
+  app.delete('/api/host-shares/:id', requireAuth, requireHostOrigin, (req, res) => {
     const idx = state.hostShares.findIndex((s) => s.id === req.params.id);
     if (idx < 0) {
       res.status(404).json({ error: 'Shared host folder not found.' });
@@ -1153,7 +1195,7 @@ async function startServer(): Promise<void> {
     windows: { file: 'install-windows.bat', downloadName: 'install-windows.bat' },
   };
 
-  app.get('/api/installers/:os', requireAuth, (req, res) => {
+  app.get('/api/installers/:os', requireAuth, requireHostOrigin, (req, res) => {
     const entry = INSTALLER_MAP[req.params.os];
     if (!entry) {
       res.status(404).json({ error: 'Unknown OS installer target.' });
@@ -1173,7 +1215,7 @@ async function startServer(): Promise<void> {
     res.sendFile(resolved);
   });
 
-  app.get('/api/docs/guide', requireAuth, (req, res) => {
+  app.get('/api/docs/guide', requireAuth, requireHostOrigin, (req, res) => {
     const guidePath = path.resolve(process.cwd(), 'USER_GUIDE.md');
     if (!fs.existsSync(guidePath)) {
       res.status(404).json({ error: 'User guide document not found.' });
@@ -1197,17 +1239,17 @@ async function startServer(): Promise<void> {
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
 
-  // System update routes (GitHub connected, LAN PIN guarded when enabled)
-  app.get('/api/system/update-status', requireAuth, (_req, res) => {
+  // System update routes (Host-only + GitHub connected + LAN PIN guarded when enabled)
+  app.get('/api/system/update-status', requireAuth, requireHostOrigin, (_req, res) => {
     res.json({ status: getCurrentUpdateStatus(githubTokenProvider) });
   });
 
-  app.post('/api/system/check-update', requireAuth, async (_req, res) => {
+  app.post('/api/system/check-update', requireAuth, requireHostOrigin, async (_req, res) => {
     const status = await checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
     res.json({ status });
   });
 
-  app.post('/api/system/github-token', requireAuth, async (req, res) => {
+  app.post('/api/system/github-token', requireAuth, requireHostOrigin, async (req, res) => {
     const envToken = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim();
     if (envToken) {
       res.status(400).json({
@@ -1229,7 +1271,7 @@ async function startServer(): Promise<void> {
     res.json({ status });
   });
 
-  app.post('/api/system/apply-update', requireAuth, (_req, res) => {
+  app.post('/api/system/apply-update', requireAuth, requireHostOrigin, (_req, res) => {
     const current = getCurrentUpdateStatus(githubTokenProvider);
     if (!current.canAutoUpdate) {
       res.status(400).json({
@@ -1329,6 +1371,7 @@ async function startServer(): Promise<void> {
   wss.on('connection', (ws, req) => {
     const clientId = crypto.randomUUID();
     const ipAddress = normalizeClientIp(req.socket.remoteAddress);
+    const isHostClient = isLocalHostAddress(req.socket.remoteAddress, req.socket.localAddress);
     const now = new Date().toISOString();
 
     const session: WsSession = {
@@ -1336,6 +1379,7 @@ async function startServer(): Promise<void> {
       ws,
       kind: 'browser',
       authenticated: !isPinRequired(state.security),
+      isHostClient,
       deviceName: `Device-${ipAddress.split('.').pop() || 'LAN'}`,
       osLabel: 'Browser',
       ipAddress,
@@ -1401,7 +1445,7 @@ async function startServer(): Promise<void> {
           return;
         }
 
-        const snapshot = await buildSnapshot(true);
+        const snapshot = await buildSnapshot(true, session.isHostClient);
         ws.send(JSON.stringify({ type: 'snapshot', data: snapshot } satisfies WsServerMessage));
         broadcast({ type: 'devices:updated', devices: buildConnectedDevices() });
         return;
@@ -1474,7 +1518,7 @@ async function startServer(): Promise<void> {
       }
 
       if (msgType === 'sync:request') {
-        const snapshot = await buildSnapshot(true);
+        const snapshot = await buildSnapshot(true, session.isHostClient);
         ws.send(JSON.stringify({ type: 'snapshot', data: snapshot } satisfies WsServerMessage));
         return;
       }
