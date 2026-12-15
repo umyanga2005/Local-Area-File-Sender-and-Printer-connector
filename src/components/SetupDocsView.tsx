@@ -11,6 +11,7 @@ import {
   Monitor,
   Network,
   RefreshCw,
+  Smartphone,
   Terminal,
 } from 'lucide-react';
 import type { AppUpdateStatus, NetworkInterfaceInfo } from '../types.ts';
@@ -24,6 +25,7 @@ interface SetupDocsViewProps {
   onApplyUpdate: () => Promise<void>;
   onDownloadInstaller: (os: 'linux' | 'macos' | 'windows') => Promise<void>;
   onDownloadUserGuide: () => Promise<void>;
+  onOpenAndroidModal: () => void;
 }
 
 type OsTarget = 'linux' | 'macos' | 'windows';
@@ -91,6 +93,7 @@ export function SetupDocsView({
   onApplyUpdate,
   onDownloadInstaller,
   onDownloadUserGuide,
+  onOpenAndroidModal,
 }: SetupDocsViewProps) {
   const [selectedOs, setSelectedOs] = useState<OsTarget>('linux');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -212,14 +215,24 @@ export function SetupDocsView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handleDownloadGuide()}
-          className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <Download className="w-4 h-4" />
-          <span>Download USER_GUIDE.md</span>
-        </button>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAndroidModal}
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Smartphone className="w-4 h-4 text-blue-400" />
+            <span>Android App</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleDownloadGuide()}
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>Download USER_GUIDE.md</span>
+          </button>
+        </div>
       </div>
 
       {error && (

@@ -8,10 +8,12 @@ import {
   Printer,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   UploadCloud,
   Wifi,
   X,
 } from 'lucide-react';
+import { AndroidAppModal } from './components/AndroidAppModal.tsx';
 import { DevicesView } from './components/DevicesView.tsx';
 import {
   FilePreviewDrawer,
@@ -72,6 +74,9 @@ export default function App() {
     generateAgentToken,
     downloadInstaller,
     downloadUserGuide,
+    fetchMobileAppStatus,
+    downloadAndroidBundle,
+    downloadAndroidApk,
     updatePinConfig,
     updateWorkspaceSettings,
     checkForUpdates,
@@ -81,6 +86,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('files');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [androidModalOpen, setAndroidModalOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
   const [printModalOpen, setPrintModalOpen] = useState(false);
   const [printTargetFileId, setPrintTargetFileId] = useState<string | undefined>(undefined);
@@ -413,6 +419,18 @@ export default function App() {
           <div className="text-xs text-slate-400 truncate select-none">
             Owner: <span className="text-slate-200 font-medium">{SYSTEM_OWNER}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setAndroidModalOpen(true);
+            }}
+            className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Smartphone className="w-3.5 h-3.5 text-blue-400" />
+            <span>Get Android App</span>
+          </button>
         </div>
       </aside>
 
@@ -442,6 +460,15 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAndroidModalOpen(true)}
+              title="Download or install Android mobile app"
+              className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Smartphone className="w-4 h-4 text-blue-400" />
+              <span className="hidden md:inline">Android App</span>
+            </button>
             <input
               ref={headerUploadInputRef}
               type="file"
@@ -675,6 +702,7 @@ export default function App() {
               security={security}
               onUpdatePin={updatePinConfig}
               onUpdateSettings={updateWorkspaceSettings}
+              onOpenAndroidModal={() => setAndroidModalOpen(true)}
             />
           )}
 
@@ -688,6 +716,7 @@ export default function App() {
               onApplyUpdate={applyUpdate}
               onDownloadInstaller={downloadInstaller}
               onDownloadUserGuide={downloadUserGuide}
+              onOpenAndroidModal={() => setAndroidModalOpen(true)}
             />
           )}
           <div className="lg:hidden pt-2 text-center text-[11px] text-slate-500 select-none">
@@ -761,6 +790,14 @@ export default function App() {
         onSubmitJob={submitPrintJob}
         onBrowserPrintFile={handleBrowserPrint}
         onBrowserPrintHostFile={handleBrowserPrintHost}
+      />
+
+      <AndroidAppModal
+        open={androidModalOpen}
+        onClose={() => setAndroidModalOpen(false)}
+        fetchMobileAppStatus={fetchMobileAppStatus}
+        onDownloadBundle={downloadAndroidBundle}
+        onDownloadApk={downloadAndroidApk}
       />
     </div>
   );

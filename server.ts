@@ -25,6 +25,7 @@ import {
   normalizeClientIp,
 } from './server/network.ts';
 import { SYSTEM_OWNER } from './src/constants/branding.ts';
+import { buildZipFromDirectory } from './server/zipBuilder.ts';
 import {
   applyGitHubUpdate,
   checkForGitHubUpdates,
@@ -1228,6 +1229,72 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     }
     res.sendFile(guidePath);
+  });
+
+  function resolvePrebuiltAndroidApk(): string | null {
+    const candidates = [
+      path.resolve(process.cwd(), 'flutter_app', 'DragonGroup-LocalBridge-LAN.apk'),
+      path.resolve(
+        process.cwd(),
+        'flutter_app',
+        'build',
+        'app',
+        'outputs',
+        'flutter-apk',
+        'app-release.apk'
+      ),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  app.get('/api/mobile-app/status', requireAuth, (_req, res) => {
+    const flutterDir = path.resolve(process.cwd(), 'flutter_app');
+    const apkPath = resolvePrebuiltAndroidApk();
+    res.json({
+      hasSourceBundle: fs.existsSync(flutterDir),
+      apkReady: Boolean(apkPath),
+      apkSizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
+      apkFilename: 'DragonGroup-LocalBridge-LAN.apk',
+      bundleFilename: 'DragonGroup-LocalBridge-Android.zip',
+    });
+  });
+
+  app.get('/api/mobile-app/apk', requireAuth, (_req, res) => {
+    const apkPath = resolvePrebuiltAndroidApk();
+    if (!apkPath) {
+      res.status(404).json({
+        error:
+          'Prebuilt APK not found on this host yet. Download the Android App bundle and run build-android-apk.bat / build-android-apk.sh (or install the Instant App directly from your phone browser).',
+      });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="DragonGroup-LocalBridge-LAN.apk"'
+    );
+    res.sendFile(apkPath);
+  });
+
+  app.get('/api/mobile-app/download', requireAuth, (_req, res) => {
+    const flutterDir = path.resolve(process.cwd(), 'flutter_app');
+    if (!fs.existsSync(flutterDir)) {
+      res.status(404).json({ error: 'Flutter Android project folder not found on host.' });
+      return;
+    }
+    const zipBuffer = buildZipFromDirectory(flutterDir, 'DragonGroup-LocalBridge-Android');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="DragonGroup-LocalBridge-Android.zip"'
+    );
+    res.setHeader('Content-Length', String(zipBuffer.length));
+    res.send(zipBuffer);
   });
 
   const broadcastUpdateStatus = (status: AppUpdateStatus) => {

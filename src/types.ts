@@ -127,6 +127,14 @@ export interface AppUpdateStatus {
   detail: string;
 }
 
+export interface MobileAppStatus {
+  hasSourceBundle: boolean;
+  apkReady: boolean;
+  apkSizeBytes: number;
+  apkFilename: string;
+  bundleFilename: string;
+}
+
 export interface HostShare {
   id: string;
   label: string;

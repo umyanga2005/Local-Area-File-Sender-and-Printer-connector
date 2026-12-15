@@ -6,6 +6,7 @@ import type {
   HostFsPickerResult,
   HostShare,
   HostShareBrowseResult,
+  MobileAppStatus,
   PrintJob,
   PrinterTarget,
   SecurityStatus,
@@ -978,6 +979,58 @@ export function useLanWorkspace() {
     URL.revokeObjectURL(url);
   }, [authHeaders]);
 
+  const fetchMobileAppStatus = useCallback(async (): Promise<MobileAppStatus> => {
+    const res = await fetch('/api/mobile-app/status', {
+      headers: authHeaders(),
+    });
+    const data = await readJsonSafe<MobileAppStatus & { error?: string }>(
+      res,
+      'Could not load Android app package status.'
+    );
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not load Android app package status.');
+    }
+    return data;
+  }, [authHeaders]);
+
+  const downloadAndroidBundle = useCallback(async () => {
+    const res = await fetch('/api/mobile-app/download', {
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'Failed to download Android app bundle.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'DragonGroup-LocalBridge-Android.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [authHeaders]);
+
+  const downloadAndroidApk = useCallback(async () => {
+    const res = await fetch('/api/mobile-app/apk', {
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || 'Compiled APK not found on host.');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'DragonGroup-LocalBridge-LAN.apk';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, [authHeaders]);
+
   const updatePinConfig = useCallback(
     async (enabled: boolean, pin?: string) => {
       const res = await fetch('/api/security/pin', {
@@ -1093,6 +1146,9 @@ export function useLanWorkspace() {
     generateAgentToken,
     downloadInstaller,
     downloadUserGuide,
+    fetchMobileAppStatus,
+    downloadAndroidBundle,
+    downloadAndroidApk,
     updatePinConfig,
     updateWorkspaceSettings,
     checkForUpdates,

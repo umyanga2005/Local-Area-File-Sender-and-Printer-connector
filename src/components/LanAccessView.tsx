@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Lock, QrCode, Server, Shield, Unlock } from 'lucide-react';
+import { Check, Copy, Lock, QrCode, Server, Shield, Smartphone, Unlock } from 'lucide-react';
 import type { NetworkInterfaceInfo, SecurityStatus } from '../types.ts';
 
 interface LanAccessViewProps {
@@ -9,6 +9,7 @@ interface LanAccessViewProps {
   security: SecurityStatus;
   onUpdatePin: (enabled: boolean, pin?: string) => Promise<void>;
   onUpdateSettings: (hostDisplayName: string, maxFileSizeMb: number) => Promise<void>;
+  onOpenAndroidModal: () => void;
 }
 
 export function LanAccessView({
@@ -18,6 +19,7 @@ export function LanAccessView({
   security,
   onUpdatePin,
   onUpdateSettings,
+  onOpenAndroidModal,
 }: LanAccessViewProps) {
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [newPin, setNewPin] = useState('');
@@ -107,8 +109,18 @@ export function LanAccessView({
               Ethernet network. Zero internet connection required.
             </p>
           </div>
-          <div className="text-xs font-mono text-slate-400 whitespace-nowrap">
-            Host: {hostHostname} · {hostPlatform}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="text-xs font-mono text-slate-400 whitespace-nowrap">
+              Host: {hostHostname} · {hostPlatform}
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAndroidModal}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-blue-400" />
+              <span>Get Android App</span>
+            </button>
           </div>
         </div>
 
