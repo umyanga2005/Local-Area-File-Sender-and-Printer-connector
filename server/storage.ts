@@ -1,0 +1,225 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  FileCategory,
+  PrintJob,
+  PrinterTarget,
+  SharedFile,
+} from '../src/types.ts';
+
+export interface PersistedSecurityConfig {
+  pinEnabled: boolean;
+  pinSalt: string;
+  pinHash: string;
+  hostDisplayName: string;
+  maxFileSizeMb: number;
+}
+
+export interface PersistedState {
+  files: SharedFile[];
+  networkPrinters: PrinterTarget[];
+  printJobs: PrintJob[];
+  security: PersistedSecurityConfig;
+}
+
+const DATA_ROOT = path.resolve(process.cwd(), 'data');
+export const VAULT_DIR = path.resolve(DATA_ROOT, 'vault');
+export const STAGING_DIR = path.resolve(DATA_ROOT, 'staging');
+const STATE_FILE = path.resolve(DATA_ROOT, 'state.json');
+
+function ensureStorageDirs(): void {
+  fs.mkdirSync(VAULT_DIR, { recursive: true });
+  fs.mkdirSync(STAGING_DIR, { recursive: true });
+}
+
+export function resolveVaultPath(storedName: string): string {
+  const safeBase = path.basename(storedName);
+  const resolved = path.resolve(VAULT_DIR, safeBase);
+  if (!resolved.startsWith(VAULT_DIR + path.sep)) {
+    throw new Error('Invalid file path outside storage vault.');
+  }
+  return resolved;
+}
+
+export function resolveStagingPath(stagingName: string): string {
+  const safeBase = path.basename(stagingName);
+  const resolved = path.resolve(STAGING_DIR, safeBase);
+  if (!resolved.startsWith(STAGING_DIR + path.sep)) {
+    throw new Error('Invalid file path outside staging directory.');
+  }
+  return resolved;
+}
+
+export function cleanupStaleStaging(maxAgeMs = 24 * 60 * 60 * 1000): void {
+  ensureStorageDirs();
+  const now = Date.now();
+  for (const entry of fs.readdirSync(STAGING_DIR)) {
+    try {
+      const target = resolveStagingPath(entry);
+      const stat = fs.statSync(target);
+      if (now - stat.mtimeMs > maxAgeMs) {
+        fs.unlinkSync(target);
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+export function sanitizeFilename(rawName: string): string {
+  const base = path.basename(rawName || 'untitled.bin');
+  const cleaned = base.replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_').trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 200) : 'shared-file.bin';
+}
+
+export function classifyFile(filename: string, mimeType: string): {
+  extension: string;
+  category: FileCategory;
+} {
+  const ext = path.extname(filename).replace(/^\./, '').toLowerCase();
+  const mime = (mimeType || '').toLowerCase();
+
+  if (
+    mime.startsWith('image/') ||
+    ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tiff', 'ico', 'heic'].includes(ext)
+  ) {
+    return { extension: ext || 'img', category: 'image' };
+  }
+  if (
+    mime === 'application/pdf' ||
+    mime.startsWith('text/') ||
+    [
+      'pdf',
+      'doc',
+      'docx',
+      'xls',
+      'xlsx',
+      'ppt',
+      'pptx',
+      'odt',
+      'ods',
+      'csv',
+      'txt',
+      'md',
+      'rtf',
+      'json',
+      'xml',
+      'yaml',
+      'yml',
+      'log',
+    ].includes(ext)
+  ) {
+    return { extension: ext || 'doc', category: 'document' };
+  }
+  if (
+    [
+      'zip',
+      'tar',
+      'gz',
+      'tgz',
+      '7z',
+      'rar',
+      'bz2',
+      'xz',
+      'iso',
+    ].includes(ext)
+  ) {
+    return { extension: ext || 'zip', category: 'archive' };
+  }
+  if (
+    mime.startsWith('audio/') ||
+    mime.startsWith('video/') ||
+    ['mp3', 'wav', 'flac', 'aac', 'ogg', 'mp4', 'mkv', 'mov', 'avi', 'webm'].includes(ext)
+  ) {
+    return { extension: ext || 'media', category: 'media' };
+  }
+  if (
+    ['exe', 'msi', 'dmg', 'pkg', 'deb', 'rpm', 'appimage', 'apk', 'sh', 'bat', 'ps1'].includes(ext)
+  ) {
+    return { extension: ext || 'bin', category: 'executable' };
+  }
+  return { extension: ext || 'bin', category: 'other' };
+}
+
+export async function computeSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+export function loadState(defaultHostName: string): PersistedState {
+  cleanupStaleStaging();
+  const defaults: PersistedState = {
+    files: [],
+    networkPrinters: [],
+    printJobs: [],
+    security: {
+      pinEnabled: false,
+      pinSalt: '',
+      pinHash: '',
+      hostDisplayName: defaultHostName,
+      maxFileSizeMb: 10240,
+    },
+  };
+
+  if (!fs.existsSync(STATE_FILE)) {
+    saveState(defaults);
+    return defaults;
+  }
+
+  try {
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    const validFiles = (Array.isArray(parsed.files) ? parsed.files : []).filter((f) => {
+      try {
+        return fs.existsSync(resolveVaultPath(f.storedName));
+      } catch {
+        return false;
+      }
+    });
+
+    const loadedLimit = parsed.security?.maxFileSizeMb;
+    const normalizedLimit =
+      typeof loadedLimit === 'number' && loadedLimit >= 10
+        ? loadedLimit === 500
+          ? 10240
+          : Math.min(10240, loadedLimit)
+        : 10240;
+
+    return {
+      files: validFiles,
+      networkPrinters: Array.isArray(parsed.networkPrinters)
+        ? parsed.networkPrinters
+        : [],
+      printJobs: Array.isArray(parsed.printJobs)
+        ? parsed.printJobs.slice(0, 150)
+        : [],
+      security: {
+        pinEnabled: Boolean(parsed.security?.pinEnabled),
+        pinSalt: typeof parsed.security?.pinSalt === 'string' ? parsed.security.pinSalt : '',
+        pinHash: typeof parsed.security?.pinHash === 'string' ? parsed.security.pinHash : '',
+        hostDisplayName:
+          typeof parsed.security?.hostDisplayName === 'string' &&
+          parsed.security.hostDisplayName.trim().length > 0
+            ? parsed.security.hostDisplayName.trim()
+            : defaultHostName,
+        maxFileSizeMb: normalizedLimit,
+      },
+    };
+  } catch {
+    saveState(defaults);
+    return defaults;
+  }
+}
+
+export function saveState(state: PersistedState): void {
+  ensureStorageDirs();
+  const tmpPath = `${STATE_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+  fs.renameSync(tmpPath, STATE_FILE);
+}

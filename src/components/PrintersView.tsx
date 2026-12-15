@@ -1,0 +1,600 @@
+import React, { useState } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  Laptop,
+  Network,
+  Plus,
+  Printer,
+  RefreshCw,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import type { NetworkInterfaceInfo, PrintJob, PrinterTarget } from '../types.ts';
+import {
+  formatBytes,
+  formatClockTime,
+  printerSourceLabel,
+} from '../utils/format.ts';
+
+interface PrintersViewProps {
+  printers: PrinterTarget[];
+  printJobs: PrintJob[];
+  osSpoolerAvailable: boolean;
+  osSpoolerMessage: string;
+  networkInterfaces: NetworkInterfaceInfo[];
+  pinRequired: boolean;
+  onRescan: () => Promise<void>;
+  onAddPrinter: (payload: {
+    name: string;
+    sourceType: 'network-raw-9100' | 'network-ipp' | 'virtual-test';
+    ipAddress?: string;
+    port?: number;
+    ippPath?: string;
+  }) => Promise<void>;
+  onProbePrinter: (printerId: string) => Promise<void>;
+  onDeletePrinter: (printerId: string) => Promise<void>;
+  onOpenPrintModal: (printerId?: string) => void;
+  onDownloadAgent: () => Promise<void>;
+  onGenerateAgentToken: () => Promise<string>;
+}
+
+function renderJobStatus(status: PrintJob['status']) {
+  switch (status) {
+    case 'completed':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>Completed</span>
+        </span>
+      );
+    case 'failed':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-400">
+          <XCircle className="w-3.5 h-3.5" />
+          <span>Failed</span>
+        </span>
+      );
+    case 'spooling':
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400">
+          <Activity className="w-3.5 h-3.5" />
+          <span>Spooling</span>
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400">
+          <Clock className="w-3.5 h-3.5" />
+          <span>Queued</span>
+        </span>
+      );
+  }
+}
+
+export function PrintersView({
+  printers,
+  printJobs,
+  osSpoolerAvailable,
+  osSpoolerMessage,
+  networkInterfaces,
+  pinRequired,
+  onRescan,
+  onAddPrinter,
+  onProbePrinter,
+  onDeletePrinter,
+  onOpenPrintModal,
+  onDownloadAgent,
+  onGenerateAgentToken,
+}: PrintersViewProps) {
+  const [scanning, setScanning] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [sourceType, setSourceType] = useState<
+    'network-raw-9100' | 'network-ipp' | 'virtual-test'
+  >('network-raw-9100');
+  const [name, setName] = useState('');
+  const [ipAddress, setIpAddress] = useState('');
+  const [port, setPort] = useState('9100');
+  const [ippPath, setIppPath] = useState('/ipp/print');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [agentToken, setAgentToken] = useState<string>('');
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  const primaryLanUrl =
+    networkInterfaces[0]?.url ||
+    (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
+
+  const agentCommand = agentToken
+    ? `node localbridge-print-agent.mjs --server ${primaryLanUrl} --token ${agentToken}`
+    : `node localbridge-print-agent.mjs --server ${primaryLanUrl}`;
+
+  const handleRescan = async () => {
+    setScanning(true);
+    setError(null);
+    try {
+      await onRescan();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rescan failed.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleAddSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await onAddPrinter({
+        name: name.trim(),
+        sourceType,
+        ipAddress: sourceType === 'virtual-test' ? undefined : ipAddress.trim(),
+        port: sourceType === 'virtual-test' ? undefined : Number(port) || undefined,
+        ippPath: sourceType === 'network-ipp' ? ippPath.trim() : undefined,
+      });
+      setName('');
+      setIpAddress('');
+      setShowAddForm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to register printer.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(agentCommand);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 2000);
+    } catch {
+      // ignore clipboard restriction
+    }
+  };
+
+  const handleCreateToken = async () => {
+    setError(null);
+    try {
+      const token = await onGenerateAgentToken();
+      setAgentToken(token);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create token.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Action & Spooler Summary */}
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-slate-50">
+              Host Print Spooler Status
+            </h2>
+            <span className="text-xs font-medium text-slate-400">
+              <span aria-hidden="true">· </span>
+              {osSpoolerAvailable ? 'Active' : 'Bridge / IP Mode'}
+            </span>
+          </div>
+          <p className="text-sm text-slate-300 mt-1">{osSpoolerMessage}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleRescan}
+            disabled={scanning}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
+            <span>{scanning ? 'Scanning...' : 'Rescan Drivers'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Network / Test Printer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenPrintModal()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Printer className="w-4 h-4" />
+            <span>New Print Job</span>
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="px-4 py-3 text-sm text-red-200 bg-red-950/60 border border-red-900/70 rounded-lg"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Add Network or Virtual Test Printer Form */}
+      {showAddForm && (
+        <form
+          onSubmit={handleAddSubmit}
+          className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-50">
+              Register Network IP or Virtual Test Printer
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="text-xs font-medium text-slate-400 hover:text-slate-100"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label
+                htmlFor="printer-protocol"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Connection Type
+              </label>
+              <select
+                id="printer-protocol"
+                value={sourceType}
+                onChange={(e) => {
+                  const val = e.target.value as
+                    | 'network-raw-9100'
+                    | 'network-ipp'
+                    | 'virtual-test';
+                  setSourceType(val);
+                  if (val === 'network-ipp') setPort('631');
+                  else if (val === 'network-raw-9100') setPort('9100');
+                }}
+                className="w-full px-3 py-2 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="network-raw-9100">Network Raw TCP (Port 9100)</option>
+                <option value="network-ipp">Network IPP (Port 631)</option>
+                <option value="virtual-test">Virtual Test Queue (Dry-Run)</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="printer-name"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Printer Name
+              </label>
+              <input
+                id="printer-name"
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={
+                  sourceType === 'virtual-test'
+                    ? 'Office Dry-Run Queue'
+                    : 'HP LaserJet Warehouse'
+                }
+                className="w-full px-3 py-2 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            {sourceType !== 'virtual-test' && (
+              <>
+                <div>
+                  <label
+                    htmlFor="printer-ip"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    LAN IP or Hostname
+                  </label>
+                  <input
+                    id="printer-ip"
+                    type="text"
+                    required
+                    value={ipAddress}
+                    onChange={(e) => setIpAddress(e.target.value)}
+                    placeholder="192.168.1.210"
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="printer-port"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    {sourceType === 'network-ipp' ? 'Port & Path' : 'TCP Port'}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="printer-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                      className="w-24 px-3 py-2 text-sm font-mono tabular-nums bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    {sourceType === 'network-ipp' && (
+                      <input
+                        type="text"
+                        aria-label="IPP path"
+                        value={ippPath}
+                        onChange={(e) => setIppPath(e.target.value)}
+                        placeholder="/ipp/print"
+                        className="flex-1 min-w-0 px-3 py-2 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-3.5 py-2 text-sm font-medium text-slate-300 hover:bg-[#11203D] rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg"
+            >
+              {saving ? 'Checking & Saving...' : 'Save Printer'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Workstation USB Driver Print Bridge Banner */}
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <div className="flex items-center gap-2">
+              <Laptop className="w-4 h-4 text-blue-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-50">
+                Share USB &amp; Driver-Installed Printers From Any Workstation
+              </h3>
+            </div>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              For printers without Wi-Fi or Ethernet that are connected via USB drivers to a
+              Windows, macOS, or Linux PC on your LAN, run this zero-dependency Node.js bridge
+              on that PC. Its installed driver printers immediately appear below for everyone.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
+              <code className="text-xs font-mono text-slate-200 break-all flex-1">
+                {agentCommand}
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopyCommand()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedCmd ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void onDownloadAgent()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download Print Bridge (.mjs)</span>
+            </button>
+            {pinRequired && (
+              <button
+                type="button"
+                onClick={() => void handleCreateToken()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-blue-200 bg-blue-950/60 border border-blue-800/70 hover:bg-blue-900/60 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>
+                  {agentToken ? 'Regenerate Pairing Token' : 'Generate Pairing Token'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Registered & Discovered Printers */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-slate-100">
+            Available LAN Printers ({printers.length})
+          </h3>
+        </div>
+
+        {printers.length === 0 ? (
+          <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-10 text-center">
+            <Printer className="w-9 h-9 text-slate-600 mx-auto mb-3" />
+            <h4 className="text-sm font-semibold text-slate-100">
+              No LAN or driver printers connected yet
+            </h4>
+            <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
+              Run LocalBridge on a PC with installed printer drivers, attach a Workstation
+              Print Bridge above, or add a Network IP / Virtual Test printer.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {printers.map((printer) => {
+              const isManual =
+                printer.sourceType === 'network-raw-9100' ||
+                printer.sourceType === 'network-ipp' ||
+                printer.sourceType === 'virtual-test';
+              const isIp =
+                printer.sourceType === 'network-raw-9100' ||
+                printer.sourceType === 'network-ipp';
+
+              return (
+                <div
+                  key={printer.id}
+                  className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Printer className="w-4 h-4 text-blue-400 shrink-0" />
+                        <h4 className="text-sm font-semibold text-slate-50 truncate">
+                          {printer.name}
+                        </h4>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {printerSourceLabel(printer.sourceType)}
+                        <span aria-hidden="true"> · </span>
+                        {printer.hostMachineName}
+                        {printer.isDefault ? ' · System Default' : ''}
+                      </p>
+                      {printer.driverDetail && (
+                        <p className="text-xs font-mono text-slate-400 mt-1 truncate">
+                          {printer.driverDetail}
+                        </p>
+                      )}
+                    </div>
+
+                    <span
+                      className={`text-xs font-medium shrink-0 ${
+                        printer.status === 'ready'
+                          ? 'text-emerald-400'
+                          : printer.status === 'busy'
+                            ? 'text-amber-400'
+                            : 'text-red-400'
+                      }`}
+                    >
+                      {printer.status === 'ready'
+                        ? 'Ready'
+                        : printer.status === 'busy'
+                          ? 'Busy'
+                          : 'Offline'}
+                    </span>
+                  </div>
+
+                  <div className="pt-3 border-t border-[#1E3054] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {isIp && (
+                        <button
+                          type="button"
+                          onClick={() => void onProbePrinter(printer.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-[#11203D] rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <Network className="w-3.5 h-3.5" />
+                          <span>Test Reachability</span>
+                        </button>
+                      )}
+                      {isManual && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeletePrinter(printer.id)}
+                          aria-label={`Remove ${printer.name}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-400 hover:text-red-400 hover:bg-red-950/50 rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenPrintModal(printer.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print File</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Shared Print Queue Table */}
+      <div className="space-y-3">
+        <h3 className="text-sm font-semibold text-slate-100">
+          Shared Print Queue ({printJobs.length})
+        </h3>
+        <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden">
+          {printJobs.length === 0 ? (
+            <div className="px-6 py-10 text-center text-sm text-slate-400">
+              No print jobs submitted yet. Click <strong className="text-slate-200">Print</strong>{' '}
+              on any shared file or printer above to spool a job over the LAN.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
+                    <th className="py-3 px-5">Document</th>
+                    <th className="py-3 px-4">Printer &amp; Options</th>
+                    <th className="py-3 px-4">Submitted By</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-5 text-right">Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1E3054] text-sm">
+                  {printJobs.map((job) => (
+                    <tr key={job.id} className="hover:bg-[#11203D]/60 transition-colors">
+                      <td className="py-3 px-5 max-w-[260px]">
+                        <div className="font-medium text-slate-100 truncate">
+                          {job.fileName}
+                        </div>
+                        <div className="text-xs font-mono tabular-nums text-slate-400">
+                          {formatBytes(job.fileSizeBytes)}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="text-sm text-slate-200 font-medium">
+                          {job.printerName}
+                        </div>
+                        <div className="text-xs text-slate-400 tabular-nums">
+                          {job.copies} cop{job.copies === 1 ? 'y' : 'ies'}
+                          <span aria-hidden="true"> · </span>
+                          {job.orientation}
+                          <span aria-hidden="true"> · </span>
+                          {job.duplex}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-300 whitespace-nowrap">
+                        {job.submittedBy}
+                      </td>
+                      <td className="py-3 px-4 max-w-[280px]">
+                        {renderJobStatus(job.status)}
+                        <div className="text-xs text-slate-400 mt-0.5 truncate">
+                          {job.statusDetail}
+                        </div>
+                      </td>
+                      <td className="py-3 px-5 text-right text-xs font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                        {formatClockTime(job.updatedAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

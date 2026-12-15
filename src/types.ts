@@ -1,0 +1,141 @@
+export type FileCategory =
+  | 'document'
+  | 'image'
+  | 'archive'
+  | 'media'
+  | 'executable'
+  | 'other';
+
+export interface SharedFile {
+  id: string;
+  originalName: string;
+  storedName: string;
+  mimeType: string;
+  extension: string;
+  category: FileCategory;
+  sizeBytes: number;
+  checksumSha256: string;
+  uploadedByDevice: string;
+  uploadedByIp: string;
+  createdAt: string;
+}
+
+export interface ConnectedDevice {
+  clientId: string;
+  deviceName: string;
+  osLabel: string;
+  ipAddress: string;
+  kind: 'browser' | 'print-bridge';
+  status: 'online' | 'reconnecting';
+  connectedAt: string;
+  lastHeartbeatAt: string;
+  bridgedPrintersCount?: number;
+}
+
+export type PrinterSourceType =
+  | 'host-os-driver'
+  | 'remote-agent-driver'
+  | 'network-raw-9100'
+  | 'network-ipp'
+  | 'virtual-test';
+
+export type PrinterStatus = 'ready' | 'offline' | 'busy';
+
+export interface PrinterTarget {
+  id: string;
+  name: string;
+  sourceType: PrinterSourceType;
+  hostMachineName: string;
+  osDriverName?: string;
+  driverDetail?: string;
+  ipAddress?: string;
+  port?: number;
+  ippPath?: string;
+  agentClientId?: string;
+  status: PrinterStatus;
+  isDefault?: boolean;
+  capabilities: {
+    duplex: boolean;
+    color: boolean;
+    maxCopies: number;
+  };
+}
+
+export type PrintJobStatus = 'queued' | 'spooling' | 'completed' | 'failed';
+
+export interface PrintJob {
+  id: string;
+  fileId: string;
+  fileName: string;
+  fileSizeBytes: number;
+  printerId: string;
+  printerName: string;
+  printerSourceType: PrinterSourceType;
+  submittedBy: string;
+  copies: number;
+  orientation: 'portrait' | 'landscape';
+  duplex: 'simplex' | 'long-edge' | 'short-edge';
+  colorMode: 'color' | 'monochrome';
+  status: PrintJobStatus;
+  statusDetail: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NetworkInterfaceInfo {
+  name: string;
+  address: string;
+  url: string;
+  qrSvg: string;
+}
+
+export interface SecurityStatus {
+  pinRequired: boolean;
+  pinConfiguredViaEnv: boolean;
+  authenticated: boolean;
+  hostDisplayName: string;
+  maxFileSizeMb: number;
+}
+
+export interface WorkspaceSnapshot {
+  files: SharedFile[];
+  devices: ConnectedDevice[];
+  printers: PrinterTarget[];
+  printJobs: PrintJob[];
+  networkInterfaces: NetworkInterfaceInfo[];
+  hostPlatform: string;
+  hostHostname: string;
+  osSpoolerAvailable: boolean;
+  osSpoolerMessage: string;
+  security: SecurityStatus;
+}
+
+export type WsClientMessage =
+  | {
+      type: 'hello';
+      deviceName: string;
+      osLabel: string;
+      token?: string;
+    }
+  | {
+      type: 'ping';
+      ts: number;
+    }
+  | {
+      type: 'device:rename';
+      deviceName: string;
+    }
+  | {
+      type: 'sync:request';
+    };
+
+export type WsServerMessage =
+  | { type: 'pong'; ts: number }
+  | { type: 'snapshot'; data: WorkspaceSnapshot }
+  | { type: 'file:added'; file: SharedFile }
+  | { type: 'file:deleted'; fileId: string }
+  | { type: 'devices:updated'; devices: ConnectedDevice[] }
+  | { type: 'printers:updated'; printers: PrinterTarget[] }
+  | { type: 'print:updated'; job: PrintJob }
+  | { type: 'security:updated'; security: SecurityStatus }
+  | { type: 'error'; message: string };

@@ -1,0 +1,118 @@
+# LocalBridge LAN — Complete Setup & User Guide
+
+LocalBridge LAN turns any **Linux, macOS, or Windows** computer into a self-hosted **Local Area Network (LAN)** file-sharing and print hub. Once started on your host computer, every other machine, laptop, tablet, or phone on the same Wi-Fi or Ethernet network can connect using your local network link—with **zero internet access required**.
+
+---
+
+## 1. Host Requirements vs. Client Devices
+
+- **Host Machine (Linux, macOS, or Windows)**: Runs the LocalBridge LAN Node.js server (`0.0.0.0:3000`), stores shared files on its local disk, and dispatches print jobs. Requires **Node.js 20 or newer** (Node 22 LTS recommended).
+- **All Other LAN Devices (Clients)**: Require **no software installation**—just any modern web browser (Chrome, Firefox, Edge, Safari) on Windows, macOS, Linux, Android, or iOS.
+
+---
+
+## 2. One-Click Installation & Desktop App Launch
+
+After exporting/downloading this project folder onto your host computer, run the installer for your operating system once. Each installer checks Node.js, builds the production app, and creates a one-click desktop launcher that starts the local server in the background and opens the workspace immediately.
+
+### Linux (Ubuntu, Debian, Fedora, Arch, Mint, Raspberry Pi)
+
+1. Open Terminal inside the downloaded project folder and run:
+   ```bash
+   chmod +x installers/install-linux.sh
+   ./installers/install-linux.sh
+   ```
+2. This creates a **LocalBridge LAN** shortcut in your Application Menu and on your Desktop (`~/Desktop/LocalBridge-LAN.desktop`).
+3. Click **LocalBridge LAN** anytime to start the server and open `http://localhost:3000` in your browser.
+4. **Firewall (if UFW is active)**:
+   ```bash
+   sudo ufw allow 3000/tcp
+   ```
+
+### macOS (Apple Silicon & Intel)
+
+1. Double-click `installers/install-macos.command` in Finder (or run `bash installers/install-macos.command` in Terminal).
+   - *If macOS Gatekeeper warns about an unidentified script, Right-Click → Open.*
+2. This builds the app and places **`LocalBridge LAN.app`** on your Desktop.
+3. Double-click **`LocalBridge LAN.app`** anytime to start the background server and open the app in Safari/Chrome.
+4. **Firewall**: If macOS prompts `"Do you want the application node to accept incoming network connections?"`, click **Allow**.
+
+### Windows (Windows 10 & Windows 11)
+
+1. Double-click `installers\install-windows.bat` (right-click → Run if SmartScreen asks).
+2. This builds the app and creates a **`LocalBridge LAN`** shortcut on your Desktop.
+3. Double-click **`LocalBridge LAN`** on your Desktop to start the server quietly and open the workspace in your browser.
+4. **Windows Firewall**: When Windows Defender Firewall prompts on first run, check **Private networks** and click **Allow access** (or run in an Administrator Command Prompt):
+   ```bat
+   netsh advfirewall firewall add rule name="LocalBridge LAN 3000" dir=in action=allow protocol=TCP localport=3000
+   ```
+
+### Manual Start (Any OS)
+
+If you prefer running from a terminal instead of the desktop icon:
+```bash
+npm install
+npm run build
+NODE_ENV=production npm start
+```
+*(In development mode, run `npm run dev`.)*
+
+---
+
+## 3. Connecting Other Devices on Your Local Network
+
+1. Open **LocalBridge LAN** on your host machine.
+2. Click **LAN Access & PIN** in the left sidebar.
+3. Under **Connect Other Machines on Your Local Network**, you will see your host machine's active LAN URLs (for example `http://192.168.1.50:3000`) and scannable QR codes.
+4. On any other computer or phone connected to the same router/switch/Wi-Fi:
+   - Type that `http://<host-ip>:3000` address into the browser, **or**
+   - Scan the QR code with a phone/tablet camera.
+5. Both machines appear immediately in **Connected Devices**, and stay synchronized over WebSockets with automatic reconnect if Wi-Fi drops briefly.
+
+---
+
+## 4. Sharing Files Up to 10 GB (Any File Type)
+
+- **All Formats Supported**: Share documents, PDFs, ZIP/7z/ISO archives, installers (`.exe`, `.dmg`, `.deb`, `.AppImage`), photos, videos, CAD files, or raw binaries.
+- **Resumable Chunked Transfers**: Files are uploaded in **16 MB chunks** directly to the host's `data/vault/` disk folder—meaning 10 GB transfers do not exhaust browser or server RAM.
+- **Pause & Resume**: Large uploads display live MB/s speed and percentage. You can **Pause** and **Resume** an active transfer, or re-drop the same file after a network interruption to resume from already-received chunks.
+- **Preview & Download**: Images, PDFs, text/code/logs, audio, and video preview inline; any file downloads at full LAN wire speed.
+
+---
+
+## 5. Printing Over LAN (Network IP & USB Driver Printers)
+
+LocalBridge LAN supports three ways to print across mixed Linux, macOS, and Windows machines:
+
+1. **Host-Attached Driver Printers (USB or Local Drivers)**:
+   - Any printer installed via drivers on the host PC (CUPS on Linux/macOS or Windows Print Spooler) is auto-detected. Click **Rescan Drivers** in **Printers & Queue** if you plug in a new USB printer.
+2. **Workstation USB Printers on Other PCs (Print Bridge)**:
+   - Most office printers only connect by USB to a single PC and lack Ethernet/Wi-Fi.
+   - On the PC plugged into that USB printer, open **Printers & Queue**, download **`localbridge-print-agent.mjs`**, and run:
+     ```bash
+     node localbridge-print-agent.mjs --server http://<host-lan-ip>:3000
+     ```
+   - *(If LAN Access PIN is enabled, click **Generate Pairing Token** and append `--token <TOKEN>`.)*
+   - Zero `npm install` is required on that workstation—its local driver printers immediately appear for every device on the LAN.
+3. **Standalone Network IP Printers**:
+   - Click **Add Network / Test Printer** to register **Raw TCP (Port 9100)** or **IPP (Port 631)** printers by IP address, and click **Test Reachability** to confirm connectivity.
+
+---
+
+## 6. Optional LAN Access PIN Protection
+
+- Open **LAN Access & PIN** to set a shared workspace PIN (4–32 characters).
+- Once enabled, new devices and Print Bridge agents must enter the PIN (or use a generated pairing token) before accessing files or printers.
+- You can update or disable the PIN anytime from **LAN Access & PIN**, or enforce one at startup via `LOCALBRIDGE_PIN=1234` in your environment.
+
+---
+
+## 7. Data Location, Logs & Troubleshooting
+
+- **Stored Files**: Saved in `data/vault/` inside your project folder.
+- **Temporary Chunks**: Staged in `data/staging/` during active uploads and cleaned up automatically.
+- **Server Logs (Desktop Launcher)**: Written to `data/server.log` if you ever need to inspect startup output.
+- **Other devices cannot reach `http://<host-ip>:3000`**:
+  1. Confirm both devices are on the same LAN subnet (not a guest Wi-Fi with AP/client isolation enabled).
+  2. Allow TCP port `3000` in your host OS firewall (see OS sections above).
+  3. Confirm the host computer's sleep settings do not power off the machine during large 10 GB transfers.

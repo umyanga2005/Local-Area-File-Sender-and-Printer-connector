@@ -1,0 +1,6 @@
+{
+  "name": "LocalBridge LAN",
+  "description": "Self-hosted local area network file sharing and network/driver printer spooling workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,397 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import { promisify } from 'node:util';
+import type { PrintJob, PrinterTarget } from '../src/types.ts';
+
+const execFileAsync = promisify(execFile);
+
+export interface OsPrinterDiscoveryResult {
+  printers: PrinterTarget[];
+  available: boolean;
+  message: string;
+}
+
+export function isValidLanHost(host: string): boolean {
+  const trimmed = host.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+  if (trimmed === '169.254.169.254') return false;
+  const ipv4Regex =
+    /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+  const hostRegex = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  return ipv4Regex.test(trimmed) || hostRegex.test(trimmed);
+}
+
+export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
+  const hostName = os.hostname();
+
+  if (process.platform === 'win32') {
+    try {
+      const psScript =
+        'Get-Printer | Select-Object Name,DriverName,PortName,PrinterStatus,Default | ConvertTo-Json -Compress';
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psScript],
+        { timeout: 6000 }
+      );
+      const raw = stdout.trim();
+      if (!raw) {
+        return {
+          printers: [],
+          available: true,
+          message: 'Windows Print Spooler active — no local driver printers found.',
+        };
+      }
+      const parsed = JSON.parse(raw) as
+        | Array<{
+            Name?: string;
+            DriverName?: string;
+            PortName?: string;
+            PrinterStatus?: number | string;
+            Default?: boolean;
+          }>
+        | {
+            Name?: string;
+            DriverName?: string;
+            PortName?: string;
+            PrinterStatus?: number | string;
+            Default?: boolean;
+          };
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      const printers: PrinterTarget[] = rows
+        .filter((row) => typeof row.Name === 'string' && row.Name.trim().length > 0)
+        .map((row) => {
+          const name = row.Name!.trim();
+          const statusOffline =
+            String(row.PrinterStatus || '').toLowerCase() === 'offline' ||
+            row.PrinterStatus === 7;
+          return {
+            id: `host-os:${name}`,
+            name,
+            sourceType: 'host-os-driver',
+            hostMachineName: hostName,
+            osDriverName: name,
+            driverDetail: [row.DriverName, row.PortName].filter(Boolean).join(' · ') || 'Windows Driver',
+            status: statusOffline ? 'offline' : 'ready',
+            isDefault: Boolean(row.Default),
+            capabilities: {
+              duplex: true,
+              color: true,
+              maxCopies: 99,
+            },
+          };
+        });
+      return {
+        printers,
+        available: true,
+        message: `Windows Print Spooler active (${printers.length} driver printer${printers.length === 1 ? '' : 's'} detected).`,
+      };
+    } catch {
+      return {
+        printers: [],
+        available: false,
+        message: 'Could not query Windows Print Spooler.',
+      };
+    }
+  }
+
+  // macOS & Linux (CUPS)
+  try {
+    const { stdout } = await execFileAsync('lpstat', ['-p', '-d'], { timeout: 4000 });
+    const lines = stdout.split(/\r?\n/);
+    let defaultPrinter = '';
+    const printers: PrinterTarget[] = [];
+
+    for (const line of lines) {
+      const defMatch = line.match(/^system default destination:\s*(.+)$/i);
+      if (defMatch) {
+        defaultPrinter = defMatch[1].trim();
+        continue;
+      }
+      const pMatch = line.match(/^printer\s+(\S+)\s+(.+)$/i);
+      if (pMatch) {
+        const name = pMatch[1].trim();
+        const detail = pMatch[2].trim();
+        const isDisabled = /disabled|offline/i.test(detail);
+        const isBusy = /printing|processing/i.test(detail);
+        printers.push({
+          id: `host-os:${name}`,
+          name,
+          sourceType: 'host-os-driver',
+          hostMachineName: hostName,
+          osDriverName: name,
+          driverDetail: `CUPS · ${detail}`,
+          status: isDisabled ? 'offline' : isBusy ? 'busy' : 'ready',
+          isDefault: false,
+          capabilities: {
+            duplex: true,
+            color: true,
+            maxCopies: 99,
+          },
+        });
+      }
+    }
+
+    for (const p of printers) {
+      if (defaultPrinter && p.osDriverName === defaultPrinter) {
+        p.isDefault = true;
+      }
+    }
+
+    return {
+      printers,
+      available: true,
+      message:
+        printers.length > 0
+          ? `CUPS spooler active (${printers.length} printer${printers.length === 1 ? '' : 's'} detected).`
+          : 'CUPS spooler active — no local printers configured yet.',
+    };
+  } catch {
+    return {
+      printers: [],
+      available: false,
+      message:
+        'No local OS print spooler detected in this environment. Attach a LAN Print Bridge from a PC with driver printers, or add a Network IP printer.',
+    };
+  }
+}
+
+export async function probeTcpEndpoint(host: string, port: number): Promise<boolean> {
+  if (!isValidLanHost(host) || port < 1 || port > 65535) return false;
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host, port });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      resolve(false);
+    }, 2200);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', () => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(false);
+    });
+  });
+}
+
+export async function dispatchHostOsPrint(
+  printer: PrinterTarget,
+  filePath: string,
+  job: PrintJob
+): Promise<string> {
+  const driverName = printer.osDriverName || printer.name;
+
+  if (process.platform === 'win32') {
+    const psScript = [
+      '$ErrorActionPreference = "Stop"',
+      '$file = $env:LB_PRINT_FILE',
+      '$printer = $env:LB_PRINT_PRINTER',
+      '$copies = [int]$env:LB_PRINT_COPIES',
+      'for ($i = 0; $i -lt $copies; $i++) {',
+      '  $ext = [System.IO.Path]::GetExtension($file).ToLowerInvariant()',
+      '  if ($ext -in @(".txt", ".log", ".csv", ".md", ".json", ".xml")) {',
+      '    Get-Content -Raw -Path $file | Out-Printer -Name $printer',
+      '  } else {',
+      '    Start-Process -FilePath $file -Verb PrintTo -ArgumentList $printer -WindowStyle Hidden -Wait',
+      '  }',
+      '}',
+    ].join('; ');
+
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      {
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          LB_PRINT_FILE: filePath,
+          LB_PRINT_PRINTER: driverName,
+          LB_PRINT_COPIES: String(Math.max(1, Math.min(99, job.copies))),
+        },
+      }
+    );
+    return `Spooled ${job.copies} cop${job.copies === 1 ? 'y' : 'ies'} to Windows driver "${driverName}".`;
+  }
+
+  // macOS / Linux CUPS lp command (parameterized arguments only, never shell)
+  const args: string[] = [
+    '-d',
+    driverName,
+    '-n',
+    String(Math.max(1, Math.min(99, job.copies))),
+  ];
+  if (job.orientation === 'landscape') {
+    args.push('-o', 'landscape');
+  }
+  if (job.duplex === 'long-edge') {
+    args.push('-o', 'sides=two-sided-long-edge');
+  } else if (job.duplex === 'short-edge') {
+    args.push('-o', 'sides=two-sided-short-edge');
+  } else {
+    args.push('-o', 'sides=one-sided');
+  }
+  if (job.colorMode === 'monochrome') {
+    args.push('-o', 'ColorModel=Gray');
+  }
+  args.push('--', filePath);
+
+  const { stdout } = await execFileAsync('lp', args, { timeout: 20_000 });
+  return stdout.trim() || `Sent to CUPS printer "${driverName}".`;
+}
+
+export async function dispatchRaw9100Print(
+  printer: PrinterTarget,
+  filePath: string,
+  job: PrintJob
+): Promise<string> {
+  const host = printer.ipAddress || '';
+  const port = printer.port || 9100;
+  if (!isValidLanHost(host)) {
+    throw new Error('Invalid network printer host address.');
+  }
+
+  const fileBytes = await fs.promises.readFile(filePath);
+  const copies = Math.max(1, Math.min(99, job.copies));
+
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    socket.setTimeout(15_000);
+
+    socket.on('timeout', () => {
+      if (!settled) {
+        settled = true;
+        socket.destroy();
+        reject(new Error(`Timed out connecting to ${host}:${port}.`));
+      }
+    });
+
+    socket.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        socket.destroy();
+        reject(new Error(`TCP 9100 delivery error: ${err.message}`));
+      }
+    });
+
+    socket.on('connect', () => {
+      for (let i = 0; i < copies; i++) {
+        socket.write(fileBytes);
+      }
+      socket.end(() => {
+        if (!settled) {
+          settled = true;
+          resolve(
+            `Streamed ${fileBytes.length} bytes (${copies}x) to ${host}:${port}.`
+          );
+        }
+      });
+    });
+  });
+}
+
+function buildIppAttribute(tag: number, name: string, value: Buffer): Buffer {
+  const nameBuf = Buffer.from(name, 'utf8');
+  const header = Buffer.alloc(5);
+  header.writeUInt8(tag, 0);
+  header.writeUInt16BE(nameBuf.length, 1);
+  // length of value is placed after name
+  const valLen = Buffer.alloc(2);
+  valLen.writeUInt16BE(value.length, 0);
+  return Buffer.concat([
+    Buffer.from([tag]),
+    header.subarray(1, 3),
+    nameBuf,
+    valLen,
+    value,
+  ]);
+}
+
+export async function dispatchIppPrint(
+  printer: PrinterTarget,
+  filePath: string,
+  job: PrintJob
+): Promise<string> {
+  const host = printer.ipAddress || '';
+  const port = printer.port || 631;
+  const ippPath = printer.ippPath?.startsWith('/')
+    ? printer.ippPath
+    : '/ipp/print';
+  if (!isValidLanHost(host)) {
+    throw new Error('Invalid IPP printer host address.');
+  }
+
+  const printerUri = `ipp://${host}:${port}${ippPath}`;
+  const fileBytes = await fs.promises.readFile(filePath);
+
+  // IPP/1.1 Print-Job (op 0x0002)
+  const header = Buffer.alloc(8);
+  header.writeUInt8(1, 0); // major 1
+  header.writeUInt8(1, 1); // minor 1
+  header.writeUInt16BE(0x0002, 2); // Print-Job
+  header.writeUInt32BE(1, 4); // request-id
+
+  const copiesBuf = Buffer.alloc(4);
+  copiesBuf.writeInt32BE(Math.max(1, Math.min(99, job.copies)), 0);
+
+  const attrs = Buffer.concat([
+    Buffer.from([0x01]), // operation-attributes-tag
+    buildIppAttribute(0x47, 'attributes-charset', Buffer.from('utf-8', 'utf8')),
+    buildIppAttribute(0x48, 'attributes-natural-language', Buffer.from('en', 'utf8')),
+    buildIppAttribute(0x45, 'printer-uri', Buffer.from(printerUri, 'utf8')),
+    buildIppAttribute(0x42, 'requesting-user-name', Buffer.from(job.submittedBy.slice(0, 64), 'utf8')),
+    buildIppAttribute(0x42, 'job-name', Buffer.from(job.fileName.slice(0, 128), 'utf8')),
+    Buffer.from([0x02]), // job-attributes-tag
+    buildIppAttribute(0x21, 'copies', copiesBuf),
+    Buffer.from([0x03]), // end-of-attributes-tag
+  ]);
+
+  const payload = Buffer.concat([header, attrs, fileBytes]);
+
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: host,
+        port,
+        path: ippPath,
+        method: 'POST',
+        timeout: 15_000,
+        headers: {
+          'Content-Type': 'application/ipp',
+          'Content-Length': payload.length,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const body = Buffer.concat(chunks);
+          if ((res.statusCode || 500) >= 400) {
+            reject(new Error(`IPP server responded with HTTP ${res.statusCode}.`));
+            return;
+          }
+          const ippStatus = body.length >= 4 ? body.readUInt16BE(2) : 0;
+          if (ippStatus >= 0x0400) {
+            reject(new Error(`IPP printer rejected job (status 0x${ippStatus.toString(16)}).`));
+            return;
+          }
+          resolve(`IPP job accepted by ${printerUri}.`);
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error(`IPP request to ${printerUri} timed out.`));
+    });
+    req.on('error', (err) => {
+      reject(new Error(`IPP connection failed: ${err.message}`));
+    });
+    req.write(payload);
+    req.end();
+  });
+}
