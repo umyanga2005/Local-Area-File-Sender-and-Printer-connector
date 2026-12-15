@@ -51,9 +51,9 @@ After exporting/downloading this project folder onto your host computer, run the
 
 If you prefer running from a terminal instead of the desktop icon:
 ```bash
-npm install
+npm install --legacy-peer-deps
 npm run build
-NODE_ENV=production npm start
+NODE_ENV=production npx tsx server.ts
 ```
 *(In development mode, run `npm run dev`.)*
 

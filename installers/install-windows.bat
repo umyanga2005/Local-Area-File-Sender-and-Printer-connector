@@ -34,16 +34,12 @@ if errorlevel 1 (
 
 cd /d "%APP_DIR%"
 
-if not exist "node_modules" (
-  echo [1/4] Installing dependencies...
-  call npm install
-  if errorlevel 1 (
-    echo Failed to install npm dependencies.
-    pause
-    exit /b 1
-  )
-) else (
-  echo [1/4] Dependencies already installed.
+echo [1/4] Installing dependencies...
+call npm install --legacy-peer-deps
+if errorlevel 1 (
+  echo Failed to install npm dependencies.
+  pause
+  exit /b 1
 )
 
 echo [2/4] Building production web UI...
@@ -64,7 +60,7 @@ echo [3/4] Creating one-click Windows launcher...
   echo set PORT=3000
   echo powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:3000/api/health' -TimeoutSec 1 ^| Out-Null; exit 0 } catch { exit 1 }"
   echo if errorlevel 1 ^(
-  echo   start "LocalBridge LAN Server" /min cmd /c "node "%APP_DIR%\server.ts" > "%APP_DIR%\data\server.log" 2>&1"
+  echo   start "LocalBridge LAN Server" /min cmd /c "node "%APP_DIR%\node_modules\tsx\dist\cli.mjs" "%APP_DIR%\server.ts" > "%APP_DIR%\data\server.log" 2>&1"
   echo   timeout /t 2 /nobreak ^>nul
   echo ^)
   echo start "" "http://localhost:3000"

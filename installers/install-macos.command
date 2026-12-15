@@ -29,21 +29,18 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 NODE_BIN="$(command -v node)"
-NODE_MAJOR="$("$NODE_BIN" -p "process.versions.major")"
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  echo "Detected Node.js $($NODE_BIN -v). Please upgrade to Node.js 20 or newer."
+NODE_DIR="$(dirname "$NODE_BIN")"
+NODE_MAJOR="$("$NODE_BIN" -p "process.versions.node.split('.')[0]")"
+if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
+  echo "Detected Node.js $("$NODE_BIN" -v). Please upgrade to Node.js 20 or newer."
   read -r -p "Press Enter to exit..."
   exit 1
 fi
 
 cd "$APP_DIR"
 
-if [ ! -d "node_modules" ]; then
-  echo "[1/3] Installing dependencies..."
-  npm install
-else
-  echo "[1/3] Dependencies already installed."
-fi
+echo "[1/3] Installing dependencies..."
+npm install --legacy-peer-deps
 
 echo "[2/3] Building production web UI..."
 npm run build
@@ -74,7 +71,7 @@ EOF
 
 cat > "$APP_BUNDLE/Contents/MacOS/LocalBridgeLAN" <<EOF
 #!/usr/bin/env bash
-export PATH="/opt/homebrew/bin:/usr/local/bin:\$PATH"
+export PATH="$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:\$PATH"
 export NODE_ENV=production
 export PORT=3000
 APP_DIR="$APP_DIR"
@@ -84,7 +81,7 @@ cd "\$APP_DIR"
 mkdir -p "\$APP_DIR/data"
 
 if ! curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
-  nohup "\$NODE_BIN" "\$APP_DIR/server.ts" > "\$APP_DIR/data/server.log" 2>&1 &
+  nohup "\$NODE_BIN" "\$APP_DIR/node_modules/tsx/dist/cli.mjs" "\$APP_DIR/server.ts" > "\$APP_DIR/data/server.log" 2>&1 &
   for _ in \$(seq 1 30); do
     if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then
       break

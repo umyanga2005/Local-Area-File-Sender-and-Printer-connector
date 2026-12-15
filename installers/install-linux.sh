@@ -22,26 +22,24 @@ if ! command -v node >/dev/null 2>&1; then
   echo ""
   echo "Node.js 20+ is required on the host machine."
   echo "Install it via your package manager or https://nodejs.org :"
-  echo "  Ubuntu/Debian: curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs"
-  echo "  Fedora:        sudo dnf install -y nodejs"
-  echo "  Arch:          sudo pacman -S nodejs npm"
+  echo "  Ubuntu/Debian/Kali: curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs"
+  echo "  Fedora:             sudo dnf install -y nodejs"
+  echo "  Arch:               sudo pacman -S nodejs npm"
   exit 1
 fi
 
-NODE_MAJOR="$(node -p "process.versions.major")"
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  echo "Detected Node.js v$(node -v). Please upgrade to Node.js 20 or newer."
+NODE_BIN="$(command -v node)"
+NODE_DIR="$(dirname "$NODE_BIN")"
+NODE_MAJOR="$("$NODE_BIN" -p "process.versions.node.split('.')[0]")"
+if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
+  echo "Detected Node.js $("$NODE_BIN" -v). Please upgrade to Node.js 20 or newer."
   exit 1
 fi
 
 cd "$APP_DIR"
 
-if [ ! -d "node_modules" ]; then
-  echo "[1/4] Installing dependencies..."
-  npm install
-else
-  echo "[1/4] Dependencies already installed."
-fi
+echo "[1/4] Installing dependencies..."
+npm install --legacy-peer-deps
 
 echo "[2/4] Building production web UI..."
 npm run build
@@ -61,6 +59,7 @@ echo "[3/4] Creating one-click launcher script..."
 cat > "$APP_DIR/launch-linux.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+export PATH="$NODE_DIR:/usr/local/bin:/usr/bin:/bin:\$PATH"
 APP_DIR="$APP_DIR"
 export NODE_ENV=production
 export PORT=3000
@@ -73,11 +72,11 @@ is_running() {
     curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1
     return \$?
   fi
-  node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1
+  "$NODE_BIN" -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1
 }
 
 if ! is_running; then
-  nohup node "\$APP_DIR/server.ts" > "\$APP_DIR/data/server.log" 2>&1 &
+  nohup "$NODE_BIN" "\$APP_DIR/node_modules/tsx/dist/cli.mjs" "\$APP_DIR/server.ts" > "\$APP_DIR/data/server.log" 2>&1 &
   for _ in \$(seq 1 30); do
     if is_running; then
       break
