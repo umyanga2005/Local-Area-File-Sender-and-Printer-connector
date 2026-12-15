@@ -750,6 +750,74 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const configurePrinterGateway = useCallback(
+    async (
+      printerId: string,
+      payload: {
+        regenerateToken?: boolean;
+        rawEnabled?: boolean;
+        rawPort?: number;
+      }
+    ): Promise<PrinterTarget | undefined> => {
+      const res = await fetch(
+        `/api/printers/${encodeURIComponent(printerId)}/gateway`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await readJsonSafe<{
+        printer?: PrinterTarget;
+        printers?: PrinterTarget[];
+        error?: string;
+      }>(res, 'Could not update printer gateway.');
+      if (!res.ok) throw new Error(data.error || 'Could not update printer gateway.');
+      if (data.printers) {
+        setSnapshot((prev) =>
+          prev ? { ...prev, printers: data.printers! } : prev
+        );
+      }
+      return data.printer;
+    },
+    [authHeaders]
+  );
+
+  const downloadPrinterSetupScript = useCallback(
+    async (
+      printerId: string,
+      osTarget: 'windows' | 'macos' | 'linux',
+      hostAuthority?: string
+    ) => {
+      const params = new URLSearchParams({ os: osTarget });
+      if (hostAuthority) params.set('host', hostAuthority);
+      const res = await fetch(
+        `/api/printers/${encodeURIComponent(printerId)}/setup-script?${params.toString()}`,
+        { headers: authHeaders() }
+      );
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Failed to download setup script.');
+      }
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/i);
+      const fallbackExt =
+        osTarget === 'windows' ? 'bat' : osTarget === 'macos' ? 'command' : 'sh';
+      const filename = match?.[1] || `localbridge-printer-${osTarget}.${fallbackExt}`;
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
+    [authHeaders]
+  );
+
   const submitPrintJob = useCallback(
     async (payload: {
       fileId?: string;
@@ -1141,6 +1209,8 @@ export function useLanWorkspace() {
     addNetworkPrinter,
     probePrinter,
     deletePrinter,
+    configurePrinterGateway,
+    downloadPrinterSetupScript,
     submitPrintJob,
     downloadAgentScript,
     generateAgentToken,

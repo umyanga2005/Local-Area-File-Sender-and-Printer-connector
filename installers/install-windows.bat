@@ -71,12 +71,12 @@ echo [3/4] Creating one-click Windows launcher...
   echo WshShell.Run """" ^& "%APP_DIR%\launch-windows.bat" ^& """", 0, False
 ) > "%APP_DIR%\start-localbridge.vbs"
 
-echo [4/4] Creating Desktop shortcut...
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\LocalBridge LAN.lnk'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '//B \""%APP_DIR%\start-localbridge.vbs\""'; $s.WorkingDirectory = '%APP_DIR%'; $s.Description = 'Launch LocalBridge LAN File & Print Hub'; $s.Save()"
+echo [4/4] Creating Desktop shortcut with DragonGroup LocalBridge icon...
+powershell -NoProfile -Command "$png = '%APP_DIR%\public\pwa-512x512.png'; if (-not (Test-Path $png)) { $png = '%APP_DIR%\dist\pwa-512x512.png' }; $ico = '%APP_DIR%\localbridge-icon.ico'; try { if (Test-Path $png) { Add-Type -AssemblyName System.Drawing; $src = [System.Drawing.Bitmap]::FromFile($png); $bmp = New-Object System.Drawing.Bitmap(256, 256); $g = [System.Drawing.Graphics]::FromImage($bmp); $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $g.DrawImage($src, 0, 0, 256, 256); $g.Dispose(); $src.Dispose(); $ms = New-Object System.IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); $pngBytes = $ms.ToArray(); $ms.Dispose(); $fs = [System.IO.File]::Open($ico, [System.IO.FileMode]::Create); $bw = New-Object System.IO.BinaryWriter($fs); $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]$pngBytes.Length); $bw.Write([uint32]22); $bw.Write($pngBytes); $bw.Close(); $fs.Close(); } } catch {}; $ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\DragonGroup LocalBridge LAN.lnk'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '//B \""%APP_DIR%\start-localbridge.vbs\""'; $s.WorkingDirectory = '%APP_DIR%'; $s.Description = 'Launch DragonGroup LocalBridge LAN File & Print Hub'; if (Test-Path $ico) { $s.IconLocation = $ico + ',0' }; $s.Save()"
 
 echo.
 echo Installation complete!
-echo   - Double-click 'LocalBridge LAN' on your Desktop to start and open the app.
+echo   - Double-click 'DragonGroup LocalBridge LAN' on your Desktop to start and open the app.
 echo   - If Windows Defender Firewall prompts on first run, allow Private networks.
 echo   - Optional firewall command (Run as Administrator):
 echo       netsh advfirewall firewall add rule name="LocalBridge LAN 3000" dir=in action=allow protocol=TCP localport=3000

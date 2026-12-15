@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   Download,
   FileArchive,
-  Smartphone,
   Terminal,
   X,
 } from 'lucide-react';
@@ -90,8 +89,13 @@ export function AndroidAppModal({
     >
       <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#0D182E] border border-[#1E3054] rounded-xl shadow-2xl">
         <div className="px-5 py-4 border-b border-[#1E3054] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Smartphone className="w-5 h-5 text-blue-400 shrink-0" />
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/pwa-192x192.png"
+              alt={SYSTEM_BRAND_NAME}
+              referrerPolicy="no-referrer"
+              className="w-10 h-10 rounded-xl border border-[#1E3054] object-cover shrink-0 bg-[#081020]"
+            />
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-slate-50 truncate">
                 Android Mobile App

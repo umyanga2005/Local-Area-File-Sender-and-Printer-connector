@@ -18,22 +18,31 @@ export interface PersistedSecurityConfig {
   githubToken?: string;
 }
 
+export interface PrinterGatewayConfig {
+  token: string;
+  rawEnabled: boolean;
+  rawPort?: number;
+}
+
 export interface PersistedState {
   files: SharedFile[];
   hostShares: HostShare[];
   networkPrinters: PrinterTarget[];
   printJobs: PrintJob[];
+  printerGateways: Record<string, PrinterGatewayConfig>;
   security: PersistedSecurityConfig;
 }
 
 const DATA_ROOT = path.resolve(process.cwd(), 'data');
 export const VAULT_DIR = path.resolve(DATA_ROOT, 'vault');
 export const STAGING_DIR = path.resolve(DATA_ROOT, 'staging');
+export const SPOOL_DIR = path.resolve(DATA_ROOT, 'spool');
 const STATE_FILE = path.resolve(DATA_ROOT, 'state.json');
 
 function ensureStorageDirs(): void {
   fs.mkdirSync(VAULT_DIR, { recursive: true });
   fs.mkdirSync(STAGING_DIR, { recursive: true });
+  fs.mkdirSync(SPOOL_DIR, { recursive: true });
 }
 
 export function resolveVaultPath(storedName: string): string {
@@ -54,6 +63,15 @@ export function resolveStagingPath(stagingName: string): string {
   return resolved;
 }
 
+export function resolveSpoolPath(spoolName: string): string {
+  const safeBase = path.basename(spoolName);
+  const resolved = path.resolve(SPOOL_DIR, safeBase);
+  if (!resolved.startsWith(SPOOL_DIR + path.sep)) {
+    throw new Error('Invalid file path outside spool directory.');
+  }
+  return resolved;
+}
+
 export function cleanupStaleStaging(maxAgeMs = 24 * 60 * 60 * 1000): void {
   ensureStorageDirs();
   const now = Date.now();
@@ -62,6 +80,17 @@ export function cleanupStaleStaging(maxAgeMs = 24 * 60 * 60 * 1000): void {
       const target = resolveStagingPath(entry);
       const stat = fs.statSync(target);
       if (now - stat.mtimeMs > maxAgeMs) {
+        fs.unlinkSync(target);
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+  for (const entry of fs.readdirSync(SPOOL_DIR)) {
+    try {
+      const target = resolveSpoolPath(entry);
+      const stat = fs.statSync(target);
+      if (now - stat.mtimeMs > 60 * 60 * 1000) {
         fs.unlinkSync(target);
       }
     } catch {
@@ -205,6 +234,7 @@ export function loadState(defaultHostName: string): PersistedState {
     hostShares: [],
     networkPrinters: [],
     printJobs: [],
+    printerGateways: {},
     security: {
       pinEnabled: false,
       pinSalt: '',
@@ -246,6 +276,26 @@ export function loadState(defaultHostName: string): PersistedState {
           : Math.min(10240, loadedLimit)
         : 10240;
 
+    const loadedGateways: Record<string, PrinterGatewayConfig> = {};
+    if (parsed.printerGateways && typeof parsed.printerGateways === 'object') {
+      for (const [k, v] of Object.entries(parsed.printerGateways)) {
+        if (
+          v &&
+          typeof v.token === 'string' &&
+          v.token.length >= 16
+        ) {
+          loadedGateways[k] = {
+            token: v.token,
+            rawEnabled: Boolean(v.rawEnabled),
+            rawPort:
+              typeof v.rawPort === 'number' && v.rawPort >= 9101 && v.rawPort <= 65535
+                ? Math.round(v.rawPort)
+                : undefined,
+          };
+        }
+      }
+    }
+
     return {
       files: validFiles,
       hostShares: validHostShares,
@@ -255,6 +305,7 @@ export function loadState(defaultHostName: string): PersistedState {
       printJobs: Array.isArray(parsed.printJobs)
         ? parsed.printJobs.slice(0, 150)
         : [],
+      printerGateways: loadedGateways,
       security: {
         pinEnabled: Boolean(parsed.security?.pinEnabled),
         pinSalt: typeof parsed.security?.pinSalt === 'string' ? parsed.security.pinSalt : '',

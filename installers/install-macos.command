@@ -46,9 +46,35 @@ echo "[2/3] Building production web UI..."
 npm run build
 mkdir -p "$APP_DIR/data"
 
-echo "[3/3] Creating LocalBridge LAN.app on Desktop..."
-APP_BUNDLE="$HOME/Desktop/LocalBridge LAN.app"
+echo "[3/3] Creating DragonGroup LocalBridge LAN.app on Desktop..."
+APP_BUNDLE="$HOME/Desktop/DragonGroup LocalBridge LAN.app"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+
+ICON_SOURCE=""
+if [ -f "$APP_DIR/public/pwa-512x512.png" ]; then
+  ICON_SOURCE="$APP_DIR/public/pwa-512x512.png"
+elif [ -f "$APP_DIR/dist/pwa-512x512.png" ]; then
+  ICON_SOURCE="$APP_DIR/dist/pwa-512x512.png"
+fi
+
+if [ -n "$ICON_SOURCE" ]; then
+  cp "$ICON_SOURCE" "$APP_BUNDLE/Contents/Resources/LocalBridge.png"
+  if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+    ICONSET_DIR="$(mktemp -d)/AppIcon.iconset"
+    mkdir -p "$ICONSET_DIR"
+    sips -z 16 16     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null 2>&1 || true
+    sips -z 32 32     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null 2>&1 || true
+    sips -z 32 32     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_32x32.png" >/dev/null 2>&1 || true
+    sips -z 64 64     "$ICON_SOURCE" --out "$ICONSET_DIR/icon_32x32@2x.png" >/dev/null 2>&1 || true
+    sips -z 128 128   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_128x128.png" >/dev/null 2>&1 || true
+    sips -z 256 256   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_128x128@2x.png" >/dev/null 2>&1 || true
+    sips -z 256 256   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_256x256.png" >/dev/null 2>&1 || true
+    sips -z 512 512   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null 2>&1 || true
+    sips -z 512 512   "$ICON_SOURCE" --out "$ICONSET_DIR/icon_512x512.png" >/dev/null 2>&1 || true
+    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns" >/dev/null 2>&1 || true
+    rm -rf "$(dirname "$ICONSET_DIR")"
+  fi
+fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,10 +83,12 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 <dict>
   <key>CFBundleExecutable</key>
   <string>LocalBridgeLAN</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.localbridge.lan</string>
   <key>CFBundleName</key>
-  <string>LocalBridge LAN</string>
+  <string>DragonGroup LocalBridge LAN</string>
   <key>CFBundleVersion</key>
   <string>1.0</string>
   <key>CFBundlePackageType</key>

@@ -69,6 +69,8 @@ export default function App() {
     addNetworkPrinter,
     probePrinter,
     deletePrinter,
+    configurePrinterGateway,
+    downloadPrinterSetupScript,
     submitPrintJob,
     downloadAgentScript,
     generateAgentToken,
@@ -330,12 +332,20 @@ export default function App() {
       >
         <div>
           <div className="h-14 lg:h-16 px-4 sm:px-5 border-b border-[#1E3054] flex items-center justify-between gap-2">
-            <span
-              title={SYSTEM_BRAND_NAME}
-              className="text-sm font-bold tracking-tight text-slate-50 whitespace-nowrap truncate"
-            >
-              {SYSTEM_BRAND_NAME}
-            </span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src="/pwa-192x192.png"
+                alt={SYSTEM_BRAND_NAME}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-lg border border-[#1E3054] object-cover shrink-0 bg-[#081020]"
+              />
+              <span
+                title={SYSTEM_BRAND_NAME}
+                className="text-sm font-bold tracking-tight text-slate-50 whitespace-nowrap truncate"
+              >
+                {SYSTEM_BRAND_NAME}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -678,6 +688,8 @@ export default function App() {
               onAddPrinter={addNetworkPrinter}
               onProbePrinter={probePrinter}
               onDeletePrinter={deletePrinter}
+              onConfigureGateway={configurePrinterGateway}
+              onDownloadSetupScript={downloadPrinterSetupScript}
               onOpenPrintModal={openPrintForPrinter}
               onDownloadAgent={downloadAgentScript}
               onGenerateAgentToken={generateAgentToken}

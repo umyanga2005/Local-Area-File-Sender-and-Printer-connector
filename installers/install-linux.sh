@@ -46,14 +46,16 @@ npm run build
 
 mkdir -p "$APP_DIR/data"
 
-# Create app SVG icon
-cat > "$APP_DIR/localbridge-icon.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="26" fill="#060B18"/>
-  <rect x="8" y="8" width="112" height="112" rx="20" fill="#0D182E" stroke="#3B82F6" stroke-width="4"/>
-  <path d="M36 52h56M64 28v48M48 44l16-16 16 16M40 84h48a8 8 0 0 1 8 8v8H32v-8a8 8 0 0 1 8-8z" fill="none" stroke="#60A5FA" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
-EOF
+# Install branded desktop icon from public assets
+ICON_PATH="$APP_DIR/localbridge-icon.png"
+if [ -f "$APP_DIR/public/pwa-512x512.png" ]; then
+  cp "$APP_DIR/public/pwa-512x512.png" "$ICON_PATH"
+elif [ -f "$APP_DIR/dist/pwa-512x512.png" ]; then
+  cp "$APP_DIR/dist/pwa-512x512.png" "$ICON_PATH"
+elif [ -f "$APP_DIR/public/icon.svg" ]; then
+  ICON_PATH="$APP_DIR/localbridge-icon.svg"
+  cp "$APP_DIR/public/icon.svg" "$ICON_PATH"
+fi
 
 echo "[3/4] Creating one-click launcher script..."
 cat > "$APP_DIR/launch-linux.sh" <<EOF
@@ -101,7 +103,7 @@ if [ "\${1:-}" != "--no-browser" ] && [ "\${2:-}" != "--no-browser" ]; then
   if command -v xdg-open >/dev/null 2>&1; then
     xdg-open "http://localhost:3000" >/dev/null 2>&1 &
   else
-    echo "LocalBridge LAN is running at http://localhost:3000"
+    echo "DragonGroup LocalBridge LAN is running at http://localhost:3000"
   fi
 fi
 EOF
@@ -112,10 +114,10 @@ mkdir -p "$HOME/.local/share/applications"
 DESKTOP_CONTENT="[Desktop Entry]
 Version=1.0
 Type=Application
-Name=LocalBridge LAN
+Name=DragonGroup LocalBridge LAN
 Comment=Offline LAN File Sharing (10GB) & Shared Printer Hub
 Exec=$APP_DIR/launch-linux.sh
-Icon=$APP_DIR/localbridge-icon.svg
+Icon=$ICON_PATH
 Terminal=false
 Categories=Network;Utility;"
 

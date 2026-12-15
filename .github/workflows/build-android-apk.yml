@@ -16,15 +16,14 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.x'
           channel: 'stable'
           cache: true
 
-      - name: Prepare Android project & build release APK
+      - name: Prepare Android project, validate SDK 36 deps & build release APK
         working-directory: flutter_app
         run: |
           chmod +x build-android-apk.sh

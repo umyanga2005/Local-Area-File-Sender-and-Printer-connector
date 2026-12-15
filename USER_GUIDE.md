@@ -96,6 +96,10 @@ LocalBridge LAN supports three ways to print across mixed Linux, macOS, and Wind
    - Zero `npm install` is required on that workstation—its local driver printers immediately appear for every device on the LAN.
 3. **Standalone Network IP Printers**:
    - Click **Add Network / Test Printer** to register **Raw TCP (Port 9100)** or **IPP (Port 631)** printers by IP address, and click **Test Reachability** to confirm connectivity.
+4. **Print From External Apps (Adobe Acrobat Reader, Chrome, Edge, Office, Android System Print)**:
+   - LocalBridge LAN includes a built-in **IPP (1.1/2.0)** and optional **Raw TCP 9100** printer gateway so every shared printer (including USB-only printers attached through the host or Print Bridge) can be added to your OS print dialog.
+   - Click **Use in Apps** on any printer card in **Printers & Queue** to copy its token-protected IPP URL (`http://<host-ip>:3000/ipp/printers/<secret-token>`), download a **1-click setup script** (Windows `.bat`, macOS `.command`, Linux `.sh`), or enable a dedicated Raw TCP port (`9101+`).
+   - Once registered on a client PC or Android phone, choose **`DragonGroup - <Printer>`** directly inside Adobe Acrobat Reader, Chrome, Edge, Firefox, Microsoft Word, or LibreOffice (`Ctrl+P` / `Cmd+P`). Each printer has an individual secret token so OS print spoolers work even when your workspace LAN PIN is enabled.
 
 ---
 

@@ -41,6 +41,16 @@ export type PrinterSourceType =
 
 export type PrinterStatus = 'ready' | 'offline' | 'busy';
 
+export interface PrinterGatewayInfo {
+  printerKey: string;
+  token: string;
+  ippPath: string;
+  rawEnabled: boolean;
+  rawPort?: number;
+  rawActive?: boolean;
+  rawError?: string;
+}
+
 export interface PrinterTarget {
   id: string;
   name: string;
@@ -59,6 +69,7 @@ export interface PrinterTarget {
     color: boolean;
     maxCopies: number;
   };
+  gateway?: PrinterGatewayInfo;
 }
 
 export type PrintJobStatus = 'queued' | 'spooling' | 'completed' | 'failed';

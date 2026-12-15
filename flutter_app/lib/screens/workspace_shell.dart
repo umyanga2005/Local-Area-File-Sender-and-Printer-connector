@@ -47,7 +47,15 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           children: [
             Row(
               children: [
-                const Icon(Icons.hub_outlined, color: AppColors.primary),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.asset(
+                    'assets/brand_badge.png',
+                    width: 34,
+                    height: 34,
+                    fit: BoxFit.cover,
+                  ),
+                ),
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
@@ -129,28 +137,46 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
 
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 16,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        titleSpacing: 14,
+        title: Row(
           children: [
-            Text(
-              ctrl.effectiveHostTitle,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textPrimary,
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/brand_badge.png',
+                width: 32,
+                height: 32,
+                fit: BoxFit.cover,
               ),
-              overflow: TextOverflow.ellipsis,
             ),
-            Text(
-              isReconnecting
-                  ? 'Reconnecting · Owner: $owner'
-                  : 'LAN Synced${ctrl.latencyMs != null ? ' · ${ctrl.latencyMs}ms' : ''} · Owner: $owner',
-              style: TextStyle(
-                fontSize: 11,
-                color: isReconnecting ? AppColors.amber : AppColors.textSecondary,
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    ctrl.effectiveHostTitle,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textPrimary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    isReconnecting
+                        ? 'Reconnecting · Owner: $owner'
+                        : 'LAN Synced${ctrl.latencyMs != null ? ' · ${ctrl.latencyMs}ms' : ''} · Owner: $owner',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: isReconnecting
+                          ? AppColors.amber
+                          : AppColors.textSecondary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ),
-              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),

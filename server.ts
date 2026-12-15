@@ -48,8 +48,33 @@ import {
   resolveHostShareTarget,
 } from './server/hostShares.ts';
 import {
+  IPP_OP_CANCEL_JOB,
+  IPP_OP_CREATE_JOB,
+  IPP_OP_GET_JOBS,
+  IPP_OP_GET_JOB_ATTRIBUTES,
+  IPP_OP_GET_PRINTER_ATTRIBUTES,
+  IPP_OP_PRINT_JOB,
+  IPP_OP_SEND_DOCUMENT,
+  IPP_OP_VALIDATE_JOB,
+  RawTcp9100Manager,
+  buildIppResponse,
+  generatePrinterSetupScript,
+  getIppIntAttr,
+  getIppStringAttr,
+  getStablePrinterKey,
+  ippBool,
+  ippInt32,
+  ippRange,
+  ippStr,
+  parseIppRequest,
+  writeSpoolPayloadFile,
+  type IppOutputAttr,
+} from './server/ippGateway.ts';
+import {
+  constantTimeEqualToken,
   consumeDownloadTicket,
   consumeHostFileTicket,
+  consumeSpoolTicket,
   getEnvPin,
   hashPin,
   isPinRequired,
@@ -57,6 +82,7 @@ import {
   issueDownloadTicket,
   issueHostFileTicket,
   issueSessionToken,
+  issueSpoolTicket,
   revokeAllSessions,
   verifyAgentAuth,
   verifyPin,
@@ -68,6 +94,7 @@ import {
   computeSha256,
   guessMimeType,
   loadState,
+  resolveSpoolPath,
   resolveStagingPath,
   resolveVaultPath,
   sanitizeFilename,
@@ -139,7 +166,34 @@ function getSecurityStatus(authenticated: boolean, isHostClient: boolean): Secur
   };
 }
 
-function buildAllPrinters(): PrinterTarget[] {
+const rawGatewayManager = new RawTcp9100Manager();
+
+function ensurePrinterGatewayConfig(printerKey: string) {
+  let cfg = state.printerGateways[printerKey];
+  if (!cfg) {
+    cfg = {
+      token: crypto.randomBytes(12).toString('hex'),
+      rawEnabled: false,
+    };
+    state.printerGateways[printerKey] = cfg;
+    saveState(state);
+  }
+  return cfg;
+}
+
+function allocateNextRawPort(): number {
+  const used = new Set<number>();
+  for (const cfg of Object.values(state.printerGateways)) {
+    if (cfg.rawPort) used.add(cfg.rawPort);
+  }
+  let candidate = 9101;
+  while (used.has(candidate) && candidate < 65000) {
+    candidate += 1;
+  }
+  return candidate;
+}
+
+function buildAllPrintersRaw(): PrinterTarget[] {
   const remotePrinters: PrinterTarget[] = [];
   for (const s of sessions.values()) {
     if (s.kind === 'print-bridge' && s.authenticated) {
@@ -147,6 +201,38 @@ function buildAllPrinters(): PrinterTarget[] {
     }
   }
   return [...cachedOsPrinters, ...remotePrinters, ...state.networkPrinters];
+}
+
+function buildAllPrinters(): PrinterTarget[] {
+  return buildAllPrintersRaw().map((printer) => {
+    const printerKey = getStablePrinterKey(printer);
+    const cfg = ensurePrinterGatewayConfig(printerKey);
+    const rawStatus = rawGatewayManager.getStatus(printerKey);
+    return {
+      ...printer,
+      gateway: {
+        printerKey,
+        token: cfg.token,
+        ippPath: `/ipp/printers/${cfg.token}`,
+        rawEnabled: cfg.rawEnabled,
+        rawPort: cfg.rawPort,
+        rawActive: rawStatus?.active ?? false,
+        rawError: rawStatus?.error,
+      },
+    };
+  });
+}
+
+function findPrinterByGatewayToken(
+  token: string
+): { printer: PrinterTarget; printerKey: string } | null {
+  if (!token) return null;
+  for (const printer of buildAllPrinters()) {
+    if (printer.gateway && constantTimeEqualToken(token, printer.gateway.token)) {
+      return { printer, printerKey: printer.gateway.printerKey };
+    }
+  }
+  return null;
 }
 
 function buildConnectedDevices(): ConnectedDevice[] {
@@ -272,8 +358,211 @@ async function refreshPrinters(): Promise<void> {
   );
 }
 
+interface DispatchJobInput {
+  printer: PrinterTarget;
+  filePath: string;
+  jobFileId: string;
+  jobFileName: string;
+  jobFileSize: number;
+  submittedBy: string;
+  copies: number;
+  orientation: 'portrait' | 'landscape';
+  duplex: 'simplex' | 'long-edge' | 'short-edge';
+  colorMode: 'color' | 'monochrome';
+  hostOrigin?: { shareId: string; relativePath: string } | null;
+  spoolName?: string;
+  cleanupLocalAfterDispatch?: boolean;
+}
+
+function enqueueAndDispatchPrintJob(input: DispatchJobInput): PrintJob {
+  const {
+    printer,
+    filePath,
+    jobFileId,
+    jobFileName,
+    jobFileSize,
+    submittedBy,
+    copies,
+    orientation,
+    duplex,
+    colorMode,
+    hostOrigin,
+    spoolName,
+    cleanupLocalAfterDispatch,
+  } = input;
+
+  const now = new Date().toISOString();
+  const job: PrintJob = {
+    id: crypto.randomUUID(),
+    fileId: jobFileId,
+    fileName: jobFileName,
+    fileSizeBytes: jobFileSize,
+    printerId: printer.id,
+    printerName: printer.name,
+    printerSourceType: printer.sourceType,
+    submittedBy,
+    copies,
+    orientation,
+    duplex,
+    colorMode,
+    status: 'queued',
+    statusDetail: 'Queued for spooling...',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  updateAndBroadcastJob(job);
+
+  const cleanupTemp = () => {
+    if (cleanupLocalAfterDispatch) {
+      fs.promises.unlink(filePath).catch(() => {});
+    }
+  };
+
+  setImmediate(async () => {
+    try {
+      job.status = 'spooling';
+      job.statusDetail = `Dispatching to ${printer.name}...`;
+      updateAndBroadcastJob(job);
+
+      if (printer.sourceType === 'host-os-driver') {
+        const detail = await dispatchHostOsPrint(printer, filePath, job);
+        job.status = 'completed';
+        job.statusDetail = detail;
+        updateAndBroadcastJob(job);
+        cleanupTemp();
+        return;
+      }
+
+      if (printer.sourceType === 'network-raw-9100') {
+        const detail = await dispatchRaw9100Print(printer, filePath, job);
+        job.status = 'completed';
+        job.statusDetail = detail;
+        updateAndBroadcastJob(job);
+        cleanupTemp();
+        return;
+      }
+
+      if (printer.sourceType === 'network-ipp') {
+        const detail = await dispatchIppPrint(printer, filePath, job);
+        job.status = 'completed';
+        job.statusDetail = detail;
+        updateAndBroadcastJob(job);
+        cleanupTemp();
+        return;
+      }
+
+      if (printer.sourceType === 'virtual-test') {
+        await new Promise((r) => setTimeout(r, 850));
+        job.status = 'completed';
+        job.statusDetail = `Simulated dry-run print (${copies}x, ${orientation}) completed.`;
+        updateAndBroadcastJob(job);
+        cleanupTemp();
+        return;
+      }
+
+      if (printer.sourceType === 'remote-agent-driver') {
+        const agent = printer.agentClientId
+          ? sessions.get(printer.agentClientId)
+          : undefined;
+        if (!agent || agent.ws.readyState !== WebSocket.OPEN) {
+          job.status = 'failed';
+          job.statusDetail = 'Remote workstation Print Bridge is offline.';
+          updateAndBroadcastJob(job);
+          cleanupTemp();
+          return;
+        }
+
+        let downloadPath = '';
+        if (spoolName) {
+          const ticket = issueSpoolTicket(spoolName);
+          downloadPath = `/api/spool/${encodeURIComponent(spoolName)}?ticket=${ticket}`;
+        } else if (hostOrigin) {
+          const ticket = issueHostFileTicket(
+            hostOrigin.shareId,
+            hostOrigin.relativePath
+          );
+          downloadPath = `/api/host-shares/${encodeURIComponent(hostOrigin.shareId)}/download?path=${encodeURIComponent(hostOrigin.relativePath)}&ticket=${ticket}`;
+        } else {
+          const ticket = issueDownloadTicket(jobFileId);
+          downloadPath = `/api/files/${jobFileId}/download?ticket=${ticket}`;
+        }
+
+        safeWsSend(
+          agent.ws,
+          JSON.stringify({
+            type: 'bridge:print_job',
+            jobId: job.id,
+            fileId: jobFileId,
+            fileName: jobFileName,
+            downloadPath,
+            osDriverName: printer.osDriverName || printer.name,
+            copies: job.copies,
+            orientation: job.orientation,
+            duplex: job.duplex,
+          })
+        );
+        job.statusDetail = `Sent to workstation ${agent.deviceName} for driver spooling...`;
+        updateAndBroadcastJob(job);
+      }
+    } catch (err) {
+      job.status = 'failed';
+      job.statusDetail =
+        err instanceof Error ? err.message : 'Print dispatch failed.';
+      updateAndBroadcastJob(job);
+      cleanupTemp();
+    }
+  });
+
+  return job;
+}
+
+async function syncRawGatewayListeners(): Promise<void> {
+  const activePrinters = buildAllPrintersRaw();
+  const byKey = new Map<string, PrinterTarget>();
+  for (const p of activePrinters) {
+    byKey.set(getStablePrinterKey(p), p);
+  }
+
+  for (const [printerKey, cfg] of Object.entries(state.printerGateways)) {
+    if (!cfg.rawEnabled || !cfg.rawPort) {
+      rawGatewayManager.stop(printerKey);
+      continue;
+    }
+    const maxBytes = Math.min(256, state.security.maxFileSizeMb) * 1024 * 1024;
+    await rawGatewayManager.ensureListener(
+      printerKey,
+      cfg.rawPort,
+      maxBytes,
+      async ({ bytes, remoteIp }) => {
+        const currentPrinter = buildAllPrinters().find(
+          (p) => p.gateway?.printerKey === printerKey
+        );
+        if (!currentPrinter) return;
+        const spool = await writeSpoolPayloadFile(bytes, undefined, 'raw-9100-job');
+        const cleanIp = normalizeClientIp(remoteIp);
+        enqueueAndDispatchPrintJob({
+          printer: currentPrinter,
+          filePath: spool.filePath,
+          jobFileId: `raw9100:${spool.spoolName}`,
+          jobFileName: `External Print (${spool.ext.toUpperCase()})`,
+          jobFileSize: spool.sizeBytes,
+          submittedBy: `Raw 9100 · ${cleanIp}`,
+          copies: 1,
+          orientation: 'portrait',
+          duplex: 'simplex',
+          colorMode: 'color',
+          spoolName: spool.spoolName,
+          cleanupLocalAfterDispatch: true,
+        });
+      }
+    );
+  }
+}
+
 async function startServer(): Promise<void> {
   await refreshPrinters();
+  await syncRawGatewayListeners();
 
   const app = express();
   app.use(express.json({ limit: '2mb' }));
@@ -980,12 +1269,590 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Printer not found or is auto-discovered.' });
       return;
     }
-    state.networkPrinters.splice(idx, 1);
+    const [removed] = state.networkPrinters.splice(idx, 1);
+    const key = getStablePrinterKey(removed);
+    rawGatewayManager.stop(key);
+    delete state.printerGateways[key];
     saveState(state);
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
     res.json({ printers });
   });
+
+  // System Printer Gateway management (IPP URL tokens, Raw TCP 9100 listener, 1-click OS setup scripts)
+  app.post('/api/printers/:id/gateway', requireAuth, async (req, res) => {
+    const printer = buildAllPrinters().find((p) => p.id === req.params.id);
+    if (!printer || !printer.gateway) {
+      res.status(404).json({ error: 'Printer not found.' });
+      return;
+    }
+
+    const printerKey = printer.gateway.printerKey;
+    const cfg = ensurePrinterGatewayConfig(printerKey);
+
+    if (req.body?.regenerateToken === true) {
+      cfg.token = crypto.randomBytes(12).toString('hex');
+    }
+
+    if (typeof req.body?.rawEnabled === 'boolean') {
+      cfg.rawEnabled = req.body.rawEnabled;
+      if (cfg.rawEnabled) {
+        const requestedPort = Number(req.body?.rawPort);
+        if (Number.isInteger(requestedPort) && requestedPort >= 9101 && requestedPort <= 65535) {
+          const conflict = Object.entries(state.printerGateways).find(
+            ([k, v]) => k !== printerKey && v.rawEnabled && v.rawPort === requestedPort
+          );
+          if (conflict) {
+            res.status(409).json({
+              error: `TCP port ${requestedPort} is already assigned to another shared printer.`,
+            });
+            return;
+          }
+          cfg.rawPort = requestedPort;
+        } else if (!cfg.rawPort) {
+          cfg.rawPort = allocateNextRawPort();
+        }
+      }
+    }
+
+    saveState(state);
+    await syncRawGatewayListeners();
+    const printers = buildAllPrinters();
+    broadcast({ type: 'printers:updated', printers });
+    const updated = printers.find((p) => p.id === printer.id);
+    res.json({ printer: updated, printers });
+  });
+
+  app.get('/api/printers/:id/setup-script', requireAuth, async (req, res) => {
+    const osTarget = req.query.os;
+    if (osTarget !== 'windows' && osTarget !== 'macos' && osTarget !== 'linux') {
+      res.status(400).json({ error: 'Specify os=windows, macos, or linux.' });
+      return;
+    }
+
+    const printer = buildAllPrinters().find((p) => p.id === req.params.id);
+    if (!printer || !printer.gateway) {
+      res.status(404).json({ error: 'Printer not found.' });
+      return;
+    }
+
+    const interfaces = await getLanInterfaces(PORT);
+    const reqHost = (req.headers.host || '').trim();
+    const requestedHost =
+      typeof req.query.host === 'string' ? req.query.host.trim() : '';
+
+    let selectedOrigin = '';
+    if (requestedHost && isValidLanHost(requestedHost.split(':')[0])) {
+      selectedOrigin = `http://${requestedHost}`;
+    } else if (reqHost && !reqHost.startsWith('localhost') && !reqHost.startsWith('127.0.0.1')) {
+      selectedOrigin = `http://${reqHost}`;
+    } else if (interfaces[0]?.url) {
+      selectedOrigin = interfaces[0].url;
+    } else {
+      selectedOrigin = `http://${reqHost || `localhost:${PORT}`}`;
+    }
+
+    const ippUrl = `${selectedOrigin}${printer.gateway.ippPath}`;
+    let hostIp = '';
+    try {
+      hostIp = new URL(selectedOrigin).hostname;
+    } catch {
+      hostIp = interfaces[0]?.address || 'localhost';
+    }
+
+    const { filename, content } = generatePrinterSetupScript(osTarget, {
+      printerName: printer.name,
+      ippUrl,
+      rawPort: printer.gateway.rawEnabled ? printer.gateway.rawPort : undefined,
+      hostIp,
+    });
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(content);
+  });
+
+  // One-time spool file download for Remote Print Bridge agents
+  app.get('/api/spool/:spoolName', (req, res) => {
+    const safeName = path.basename(req.params.spoolName || '');
+    const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const authed =
+      isRequestAuthenticated(req) ||
+      (ticket.length > 0 && consumeSpoolTicket(ticket, safeName));
+    if (!authed) {
+      res.status(401).json({ error: 'Unauthorized spool download.' });
+      return;
+    }
+    let resolved = '';
+    try {
+      resolved = resolveSpoolPath(safeName);
+    } catch {
+      res.status(400).json({ error: 'Invalid spool reference.' });
+      return;
+    }
+    if (!fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'Spool file expired or not found.' });
+      return;
+    }
+    res.sendFile(resolved);
+  });
+
+  // IPP/1.1 & IPP/2.0 System Printer Gateway (used by Acrobat Reader, Word, Chrome, Windows, macOS, Linux, Android)
+  interface PendingIppJob {
+    id: number;
+    printerKey: string;
+    jobName: string;
+    userName: string;
+    copies: number;
+    orientation: 'portrait' | 'landscape';
+    duplex: 'simplex' | 'long-edge' | 'short-edge';
+    colorMode: 'color' | 'monochrome';
+    mimeType?: string;
+    printJobId?: string;
+    stateCode: number;
+  }
+  const ippJobs = new Map<number, PendingIppJob>();
+  let nextIppJobId = 100;
+
+  app.get('/ipp/printers/:token', (req, res) => {
+    const match = findPrinterByGatewayToken(req.params.token);
+    if (!match) {
+      res.status(404).json({ error: 'Unknown or revoked printer gateway token.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      printer: match.printer.name,
+      sourceType: match.printer.sourceType,
+      status: match.printer.status,
+      ippUriPath: `/ipp/printers/${req.params.token}`,
+    });
+  });
+
+  app.post(
+    '/ipp/printers/:token',
+    express.raw({ type: '*/*', limit: '256mb' }),
+    async (req, res) => {
+      const match = findPrinterByGatewayToken(req.params.token);
+      if (!match) {
+        res.status(404).end();
+        return;
+      }
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      let parsed;
+      try {
+        parsed = parseIppRequest(rawBody);
+      } catch (err) {
+        const failBuf = buildIppResponse(1, 1, 0x0400, 1, [
+          {
+            groupTag: 0x01,
+            attrs: [
+              { tag: 0x47, name: 'attributes-charset', values: [ippStr('utf-8')] },
+              { tag: 0x48, name: 'attributes-natural-language', values: [ippStr('en')] },
+              {
+                tag: 0x41,
+                name: 'status-message',
+                values: [ippStr(err instanceof Error ? err.message : 'client-error-bad-request')],
+              },
+            ],
+          },
+        ]);
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(failBuf);
+        return;
+      }
+
+      const hostHeader = req.headers.host || `localhost:${PORT}`;
+      const printerUri = `ipp://${hostHeader}/ipp/printers/${req.params.token}`;
+      const baseOpAttrs: IppOutputAttr[] = [
+        { tag: 0x47, name: 'attributes-charset', values: [ippStr('utf-8')] },
+        { tag: 0x48, name: 'attributes-natural-language', values: [ippStr('en')] },
+      ];
+
+      if (parsed.operationId === IPP_OP_GET_PRINTER_ATTRIBUTES) {
+        const printerState =
+          match.printer.status === 'offline' ? 5 : match.printer.status === 'busy' ? 4 : 3;
+        const printerAttrs: IppOutputAttr[] = [
+          { tag: 0x45, name: 'printer-uri-supported', values: [ippStr(printerUri)] },
+          { tag: 0x44, name: 'uri-security-supported', values: [ippStr('none')] },
+          { tag: 0x44, name: 'uri-authentication-supported', values: [ippStr('none')] },
+          { tag: 0x42, name: 'printer-name', values: [ippStr(match.printer.name)] },
+          {
+            tag: 0x41,
+            name: 'printer-info',
+            values: [ippStr(`DragonGroup LocalBridge · ${match.printer.name}`)],
+          },
+          {
+            tag: 0x41,
+            name: 'printer-location',
+            values: [ippStr(match.printer.hostMachineName || HOST_HOSTNAME)],
+          },
+          {
+            tag: 0x41,
+            name: 'printer-make-and-model',
+            values: [ippStr('DragonGroup LocalBridge Universal IPP')],
+          },
+          { tag: 0x23, name: 'printer-state', values: [ippInt32(printerState)] },
+          {
+            tag: 0x44,
+            name: 'printer-state-reasons',
+            values: [ippStr(match.printer.status === 'offline' ? 'offline-report' : 'none')],
+          },
+          {
+            tag: 0x22,
+            name: 'printer-is-accepting-jobs',
+            values: [ippBool(true)],
+          },
+          {
+            tag: 0x21,
+            name: 'queued-job-count',
+            values: [
+              ippInt32(
+                state.printJobs.filter(
+                  (j) =>
+                    j.printerId === match.printer.id &&
+                    (j.status === 'queued' || j.status === 'spooling')
+                ).length
+              ),
+            ],
+          },
+          {
+            tag: 0x44,
+            name: 'ipp-versions-supported',
+            values: [ippStr('1.1'), ippStr('2.0')],
+          },
+          {
+            tag: 0x23,
+            name: 'operations-supported',
+            values: [
+              ippInt32(IPP_OP_PRINT_JOB),
+              ippInt32(IPP_OP_VALIDATE_JOB),
+              ippInt32(IPP_OP_CREATE_JOB),
+              ippInt32(IPP_OP_SEND_DOCUMENT),
+              ippInt32(IPP_OP_CANCEL_JOB),
+              ippInt32(IPP_OP_GET_JOB_ATTRIBUTES),
+              ippInt32(IPP_OP_GET_JOBS),
+              ippInt32(IPP_OP_GET_PRINTER_ATTRIBUTES),
+            ],
+          },
+          { tag: 0x47, name: 'charset-configured', values: [ippStr('utf-8')] },
+          { tag: 0x47, name: 'charset-supported', values: [ippStr('utf-8')] },
+          { tag: 0x48, name: 'natural-language-configured', values: [ippStr('en')] },
+          {
+            tag: 0x48,
+            name: 'generated-natural-language-supported',
+            values: [ippStr('en')],
+          },
+          {
+            tag: 0x49,
+            name: 'document-format-default',
+            values: [ippStr('application/pdf')],
+          },
+          {
+            tag: 0x49,
+            name: 'document-format-supported',
+            values: [
+              ippStr('application/pdf'),
+              ippStr('application/postscript'),
+              ippStr('image/jpeg'),
+              ippStr('image/png'),
+              ippStr('image/urf'),
+              ippStr('image/pwg-raster'),
+              ippStr('text/plain'),
+              ippStr('application/octet-stream'),
+            ],
+          },
+          { tag: 0x44, name: 'pdl-override-supported', values: [ippStr('attempted')] },
+          { tag: 0x22, name: 'color-supported', values: [ippBool(match.printer.capabilities.color)] },
+          { tag: 0x21, name: 'copies-default', values: [ippInt32(1)] },
+          { tag: 0x33, name: 'copies-supported', values: [ippRange(1, 99)] },
+          { tag: 0x44, name: 'sides-default', values: [ippStr('one-sided')] },
+          {
+            tag: 0x44,
+            name: 'sides-supported',
+            values: [
+              ippStr('one-sided'),
+              ippStr('two-sided-long-edge'),
+              ippStr('two-sided-short-edge'),
+            ],
+          },
+          { tag: 0x23, name: 'orientation-requested-default', values: [ippInt32(3)] },
+          {
+            tag: 0x23,
+            name: 'orientation-requested-supported',
+            values: [ippInt32(3), ippInt32(4)],
+          },
+          {
+            tag: 0x44,
+            name: 'compression-supported',
+            values: [ippStr('none'), ippStr('gzip')],
+          },
+          { tag: 0x21, name: 'printer-up-time', values: [ippInt32(Math.floor(process.uptime()))] },
+        ];
+
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          [
+            { groupTag: 0x01, attrs: baseOpAttrs },
+            { groupTag: 0x04, attrs: printerAttrs },
+          ]
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      if (parsed.operationId === IPP_OP_VALIDATE_JOB) {
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          [{ groupTag: 0x01, attrs: baseOpAttrs }]
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      const extractJobOptions = () => {
+        const rawCopies = getIppIntAttr(parsed, 'copies') || 1;
+        const copies = Math.max(1, Math.min(99, rawCopies));
+        const orientEnum = getIppIntAttr(parsed, 'orientation-requested');
+        const orientation: 'portrait' | 'landscape' =
+          orientEnum === 4 || orientEnum === 5 ? 'landscape' : 'portrait';
+        const sides = getIppStringAttr(parsed, 'sides') || 'one-sided';
+        const duplex: 'simplex' | 'long-edge' | 'short-edge' =
+          sides === 'two-sided-long-edge'
+            ? 'long-edge'
+            : sides === 'two-sided-short-edge'
+              ? 'short-edge'
+              : 'simplex';
+        const colorAttr = getIppStringAttr(parsed, 'print-color-mode') || 'color';
+        const colorMode: 'color' | 'monochrome' =
+          colorAttr === 'monochrome' ? 'monochrome' : 'color';
+        const jobName =
+          getIppStringAttr(parsed, 'job-name') ||
+          getIppStringAttr(parsed, 'document-name') ||
+          'External App Print';
+        const userName =
+          getIppStringAttr(parsed, 'requesting-user-name') || 'External App';
+        const mimeType = getIppStringAttr(parsed, 'document-format');
+        return {
+          copies,
+          orientation,
+          duplex,
+          colorMode,
+          jobName: jobName.slice(0, 120),
+          userName: userName.slice(0, 48),
+          mimeType,
+        };
+      };
+
+      if (parsed.operationId === IPP_OP_CREATE_JOB) {
+        const opts = extractJobOptions();
+        const id = nextIppJobId++;
+        ippJobs.set(id, {
+          id,
+          printerKey: match.printerKey,
+          ...opts,
+          stateCode: 3,
+        });
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          [
+            { groupTag: 0x01, attrs: baseOpAttrs },
+            {
+              groupTag: 0x02,
+              attrs: [
+                { tag: 0x21, name: 'job-id', values: [ippInt32(id)] },
+                { tag: 0x45, name: 'job-uri', values: [ippStr(`${printerUri}/${id}`)] },
+                { tag: 0x23, name: 'job-state', values: [ippInt32(3)] },
+                { tag: 0x44, name: 'job-state-reasons', values: [ippStr('none')] },
+              ],
+            },
+          ]
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      if (
+        parsed.operationId === IPP_OP_PRINT_JOB ||
+        parsed.operationId === IPP_OP_SEND_DOCUMENT
+      ) {
+        const reqJobId = getIppIntAttr(parsed, 'job-id');
+        const pending = reqJobId ? ippJobs.get(reqJobId) : undefined;
+        const opts = pending || {
+          id: nextIppJobId++,
+          printerKey: match.printerKey,
+          ...extractJobOptions(),
+          stateCode: 5,
+        };
+
+        const clientIp = normalizeClientIp(req.ip);
+        if (parsed.documentBytes.length > 0) {
+          const spool = await writeSpoolPayloadFile(
+            parsed.documentBytes,
+            getIppStringAttr(parsed, 'document-format') || opts.mimeType,
+            opts.jobName
+          );
+          const cleanName = opts.jobName.includes('.')
+            ? opts.jobName
+            : `${opts.jobName}.${spool.ext}`;
+          const job = enqueueAndDispatchPrintJob({
+            printer: match.printer,
+            filePath: spool.filePath,
+            jobFileId: `ipp:${spool.spoolName}`,
+            jobFileName: cleanName,
+            jobFileSize: spool.sizeBytes,
+            submittedBy: `${opts.userName} · IPP (${clientIp})`,
+            copies: opts.copies,
+            orientation: opts.orientation,
+            duplex: opts.duplex,
+            colorMode: opts.colorMode,
+            spoolName: spool.spoolName,
+            cleanupLocalAfterDispatch:
+              match.printer.sourceType !== 'remote-agent-driver',
+          });
+          opts.printJobId = job.id;
+          opts.stateCode = 9;
+          ippJobs.set(opts.id, opts);
+        }
+
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          [
+            { groupTag: 0x01, attrs: baseOpAttrs },
+            {
+              groupTag: 0x02,
+              attrs: [
+                { tag: 0x21, name: 'job-id', values: [ippInt32(opts.id)] },
+                { tag: 0x45, name: 'job-uri', values: [ippStr(`${printerUri}/${opts.id}`)] },
+                { tag: 0x23, name: 'job-state', values: [ippInt32(opts.stateCode)] },
+                { tag: 0x44, name: 'job-state-reasons', values: [ippStr('none')] },
+              ],
+            },
+          ]
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      if (parsed.operationId === IPP_OP_GET_JOB_ATTRIBUTES) {
+        const reqJobId = getIppIntAttr(parsed, 'job-id') || 0;
+        const tracked = ippJobs.get(reqJobId);
+        const linkedJob = tracked?.printJobId
+          ? state.printJobs.find((j) => j.id === tracked.printJobId)
+          : undefined;
+        const jobState =
+          linkedJob?.status === 'completed'
+            ? 9
+            : linkedJob?.status === 'failed'
+              ? 8
+              : linkedJob?.status === 'spooling'
+                ? 5
+                : tracked?.stateCode ?? 9;
+
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          [
+            { groupTag: 0x01, attrs: baseOpAttrs },
+            {
+              groupTag: 0x02,
+              attrs: [
+                { tag: 0x21, name: 'job-id', values: [ippInt32(reqJobId)] },
+                { tag: 0x45, name: 'job-uri', values: [ippStr(`${printerUri}/${reqJobId}`)] },
+                { tag: 0x23, name: 'job-state', values: [ippInt32(jobState)] },
+                { tag: 0x44, name: 'job-state-reasons', values: [ippStr('none')] },
+                {
+                  tag: 0x42,
+                  name: 'job-name',
+                  values: [ippStr(tracked?.jobName || 'LocalBridge Print Job')],
+                },
+              ],
+            },
+          ]
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      if (parsed.operationId === IPP_OP_GET_JOBS) {
+        const recent = Array.from(ippJobs.values())
+          .filter((j) => j.printerKey === match.printerKey)
+          .slice(-10);
+        const groups: Array<{ groupTag: number; attrs: IppOutputAttr[] }> = [
+          { groupTag: 0x01, attrs: baseOpAttrs },
+        ];
+        for (const item of recent) {
+          const linked = item.printJobId
+            ? state.printJobs.find((j) => j.id === item.printJobId)
+            : undefined;
+          const jobState =
+            linked?.status === 'completed'
+              ? 9
+              : linked?.status === 'failed'
+                ? 8
+                : linked?.status === 'spooling'
+                  ? 5
+                  : item.stateCode;
+          groups.push({
+            groupTag: 0x02,
+            attrs: [
+              { tag: 0x21, name: 'job-id', values: [ippInt32(item.id)] },
+              { tag: 0x45, name: 'job-uri', values: [ippStr(`${printerUri}/${item.id}`)] },
+              { tag: 0x23, name: 'job-state', values: [ippInt32(jobState)] },
+              { tag: 0x42, name: 'job-name', values: [ippStr(item.jobName)] },
+            ],
+          });
+        }
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          groups
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      if (parsed.operationId === IPP_OP_CANCEL_JOB) {
+        const reqJobId = getIppIntAttr(parsed, 'job-id') || 0;
+        const tracked = ippJobs.get(reqJobId);
+        if (tracked) tracked.stateCode = 7; // canceled
+        const resp = buildIppResponse(
+          parsed.versionMajor,
+          parsed.versionMinor,
+          0x0000,
+          parsed.requestId,
+          [{ groupTag: 0x01, attrs: baseOpAttrs }]
+        );
+        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+        return;
+      }
+
+      const unsupported = buildIppResponse(
+        parsed.versionMajor,
+        parsed.versionMinor,
+        0x0501, // server-error-operation-not-supported
+        parsed.requestId,
+        [{ groupTag: 0x01, attrs: baseOpAttrs }]
+      );
+      res.status(200).setHeader('Content-Type', 'application/ipp').send(unsupported);
+    }
+  );
 
   // Print jobs (supports both Shared Vault files and Zero-Copy Host Folder files)
   app.post('/api/print-jobs', requireAuth, async (req, res) => {
@@ -1060,115 +1927,21 @@ async function startServer(): Promise<void> {
         : 'simplex';
     const colorMode = req.body?.colorMode === 'monochrome' ? 'monochrome' : 'color';
 
-    const now = new Date().toISOString();
-    const job: PrintJob = {
-      id: crypto.randomUUID(),
-      fileId: jobFileId,
-      fileName: jobFileName,
-      fileSizeBytes: jobFileSize,
-      printerId: printer.id,
-      printerName: printer.name,
-      printerSourceType: printer.sourceType,
+    const job = enqueueAndDispatchPrintJob({
+      printer,
+      filePath,
+      jobFileId,
+      jobFileName,
+      jobFileSize,
       submittedBy,
       copies,
       orientation,
       duplex,
       colorMode,
-      status: 'queued',
-      statusDetail: 'Queued for spooling...',
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    updateAndBroadcastJob(job);
-    res.status(201).json({ job });
-
-    // Dispatch asynchronously
-    setImmediate(async () => {
-      try {
-        job.status = 'spooling';
-        job.statusDetail = `Dispatching to ${printer.name}...`;
-        updateAndBroadcastJob(job);
-
-        if (printer.sourceType === 'host-os-driver') {
-          const detail = await dispatchHostOsPrint(printer, filePath, job);
-          job.status = 'completed';
-          job.statusDetail = detail;
-          updateAndBroadcastJob(job);
-          return;
-        }
-
-        if (printer.sourceType === 'network-raw-9100') {
-          const detail = await dispatchRaw9100Print(printer, filePath, job);
-          job.status = 'completed';
-          job.statusDetail = detail;
-          updateAndBroadcastJob(job);
-          return;
-        }
-
-        if (printer.sourceType === 'network-ipp') {
-          const detail = await dispatchIppPrint(printer, filePath, job);
-          job.status = 'completed';
-          job.statusDetail = detail;
-          updateAndBroadcastJob(job);
-          return;
-        }
-
-        if (printer.sourceType === 'virtual-test') {
-          await new Promise((r) => setTimeout(r, 850));
-          job.status = 'completed';
-          job.statusDetail = `Simulated dry-run print (${copies}x, ${orientation}) completed.`;
-          updateAndBroadcastJob(job);
-          return;
-        }
-
-        if (printer.sourceType === 'remote-agent-driver') {
-          const agent = printer.agentClientId
-            ? sessions.get(printer.agentClientId)
-            : undefined;
-          if (!agent || agent.ws.readyState !== WebSocket.OPEN) {
-            job.status = 'failed';
-            job.statusDetail = 'Remote workstation Print Bridge is offline.';
-            updateAndBroadcastJob(job);
-            return;
-          }
-
-          let downloadPath = '';
-          if (hostOrigin) {
-            const ticket = issueHostFileTicket(
-              hostOrigin.shareId,
-              hostOrigin.relativePath
-            );
-            downloadPath = `/api/host-shares/${encodeURIComponent(hostOrigin.shareId)}/download?path=${encodeURIComponent(hostOrigin.relativePath)}&ticket=${ticket}`;
-          } else {
-            const ticket = issueDownloadTicket(jobFileId);
-            downloadPath = `/api/files/${jobFileId}/download?ticket=${ticket}`;
-          }
-
-          safeWsSend(
-            agent.ws,
-            JSON.stringify({
-              type: 'bridge:print_job',
-              jobId: job.id,
-              fileId: jobFileId,
-              fileName: jobFileName,
-              downloadPath,
-              osDriverName: printer.osDriverName || printer.name,
-              copies: job.copies,
-              orientation: job.orientation,
-              duplex: job.duplex,
-            })
-          );
-          job.statusDetail = `Sent to workstation ${agent.deviceName} for driver spooling...`;
-          updateAndBroadcastJob(job);
-        }
-      } catch (err) {
-        job.status = 'failed';
-        job.statusDetail =
-          err instanceof Error ? err.message : 'Print dispatch failed.';
-        updateAndBroadcastJob(job);
-      }
+      hostOrigin,
     });
+
+    res.status(201).json({ job });
   });
 
   // Remote Workstation Print Bridge script download & pairing token
@@ -1669,6 +2442,7 @@ async function startServer(): Promise<void> {
   }, 15 * 60_000);
 
   httpServer.on('close', () => {
+    rawGatewayManager.stopAll();
     if (heartbeatInterval) clearInterval(heartbeatInterval);
     clearTimeout(initialUpdateTimer);
     if (updateCheckInterval) clearInterval(updateCheckInterval);

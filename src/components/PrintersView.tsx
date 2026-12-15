@@ -10,6 +10,7 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Share2,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import {
   formatClockTime,
   printerSourceLabel,
 } from '../utils/format.ts';
+import { SystemPrinterSetupModal } from './SystemPrinterSetupModal.tsx';
 
 interface PrintersViewProps {
   printers: PrinterTarget[];
@@ -37,6 +39,19 @@ interface PrintersViewProps {
   }) => Promise<void>;
   onProbePrinter: (printerId: string) => Promise<void>;
   onDeletePrinter: (printerId: string) => Promise<void>;
+  onConfigureGateway: (
+    printerId: string,
+    payload: {
+      regenerateToken?: boolean;
+      rawEnabled?: boolean;
+      rawPort?: number;
+    }
+  ) => Promise<PrinterTarget | undefined>;
+  onDownloadSetupScript: (
+    printerId: string,
+    osTarget: 'windows' | 'macos' | 'linux',
+    hostAuthority?: string
+  ) => Promise<void>;
   onOpenPrintModal: (printerId?: string) => void;
   onDownloadAgent: () => Promise<void>;
   onGenerateAgentToken: () => Promise<string>;
@@ -86,6 +101,8 @@ export function PrintersView({
   onAddPrinter,
   onProbePrinter,
   onDeletePrinter,
+  onConfigureGateway,
+  onDownloadSetupScript,
   onOpenPrintModal,
   onDownloadAgent,
   onGenerateAgentToken,
@@ -103,6 +120,11 @@ export function PrintersView({
   const [error, setError] = useState<string | null>(null);
   const [agentToken, setAgentToken] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [setupPrinterId, setSetupPrinterId] = useState<string | null>(null);
+
+  const activeSetupPrinter = setupPrinterId
+    ? printers.find((p) => p.id === setupPrinterId) || null
+    : null;
 
   const primaryLanUrl =
     networkInterfaces[0]?.url ||
@@ -181,6 +203,10 @@ export function PrintersView({
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-300 mt-1">{osSpoolerMessage}</p>
+          <p className="text-xs text-slate-400 mt-1">
+            Click <strong className="text-slate-200">Use in Apps</strong> on any shared printer to
+            add it to Adobe Acrobat Reader, Office, or web browsers via IPP or Raw 9100.
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 shrink-0">
@@ -490,6 +516,14 @@ export function PrintersView({
 
                   <div className="pt-3 border-t border-[#1E3054] flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSetupPrinterId(printer.id)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Use in Apps</span>
+                      </button>
                       {isIp && (
                         <button
                           type="button"
@@ -637,6 +671,13 @@ export function PrintersView({
           )}
         </div>
       </div>
+      <SystemPrinterSetupModal
+        printer={activeSetupPrinter}
+        networkInterfaces={networkInterfaces}
+        onClose={() => setSetupPrinterId(null)}
+        onConfigureGateway={onConfigureGateway}
+        onDownloadSetupScript={onDownloadSetupScript}
+      />
     </div>
   );
 }

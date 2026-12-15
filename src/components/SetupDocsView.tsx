@@ -540,13 +540,14 @@ export function SetupDocsView({
           <div className="flex items-center gap-2">
             <Monitor className="w-4 h-4 text-blue-400 shrink-0" />
             <h3 className="text-sm font-semibold text-slate-50">
-              3. Print to USB &amp; IP Printers
+              3. Print From Browsers &amp; Acrobat Reader
             </h3>
           </div>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Host-attached driver printers are discovered automatically. For USB-only printers on
-            other office PCs, download <code className="font-mono text-xs">localbridge-print-agent.mjs</code>{' '}
-            in <strong className="text-slate-100">Printers &amp; Queue</strong> and run it once on that PC.
+            Host and USB Print Bridge printers appear automatically. Click{' '}
+            <strong className="text-slate-100">Use in Apps</strong> on any printer in{' '}
+            <strong className="text-slate-100">Printers &amp; Queue</strong> to install its
+            token-protected IPP queue or Raw 9100 port for Acrobat Reader, Office, and browsers.
           </p>
         </div>
       </div>

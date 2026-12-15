@@ -16,21 +16,16 @@ Client-only Flutter mobile companion for **DragonGroup LocalBridge LAN** (`Owner
 - Host-only administration pages (*Connected Devices*, *LAN Access & PIN*, *Setup & Docs*, and host folder link/unlink controls) are excluded by design.
 
 ## Build & Run
-1. Install Flutter SDK (`>= 3.4.0`).
-2. Generate any missing native Android/iOS runner files once while keeping existing `lib/`, `pubspec.yaml`, `AndroidManifest.xml`, and `Info.plist`:
-   ```bash
-   cd flutter_app
-   flutter create . --platforms=android,ios
-   ```
-   *(If `flutter create` overwrites `AndroidManifest.xml` or `Info.plist`, keep the LAN cleartext, camera, and local network permission keys included in this folder.)*
-3. Fetch packages and launch on a phone connected to the same Wi-Fi network as your Main Host PC:
+1. Install Flutter SDK (`>= 3.4.0`, stable channel) and **Java 21** (`compileSdk = 36`).
+2. Run the automated APK builder (`./build-android-apk.sh` on Linux/macOS or `build-android-apk.bat` on Windows). It automatically:
+   - Preserves `AndroidManifest.xml`, `network_security_config.xml`, and the branded DragonGroup launcher icons.
+   - Enforces `compileSdk = 36`, `targetSdk = 36`, and `JavaVersion.VERSION_21`.
+   - Validates that `file_picker` (`^10.3.10`) and `flutter_plugin_android_lifecycle` declare `compileSdk flutter.compileSdkVersion` rather than a hardcoded older SDK version (without editing `.pub-cache`).
+   - Runs `flutter clean`, `flutter pub get`, and `flutter build apk --release`, outputting `DragonGroup-LocalBridge-LAN.apk`.
+3. For manual development runs on a connected phone:
    ```bash
    flutter pub get
    flutter analyze
    flutter test
    flutter run
-   ```
-4. Build a release Android APK:
-   ```bash
-   flutter build apk --release
    ```

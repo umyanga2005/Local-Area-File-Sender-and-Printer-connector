@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, ArrowRight, ShieldCheck } from 'lucide-react';
+import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { SYSTEM_BRAND_NAME } from '../constants/branding.ts';
 
 interface PinGateProps {
@@ -38,10 +38,13 @@ export function PinGate({
   return (
     <div className="min-h-screen bg-[#060B18] flex items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
       <div className="w-full max-w-md bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 sm:p-8">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-lg bg-[#11203D] border border-[#1E3054] flex items-center justify-center text-blue-400 shrink-0">
-            <Lock className="w-5 h-5" />
-          </div>
+        <div className="flex items-center gap-3.5 mb-6">
+          <img
+            src="/pwa-192x192.png"
+            alt={SYSTEM_BRAND_NAME}
+            referrerPolicy="no-referrer"
+            className="w-12 h-12 rounded-xl border border-[#1E3054] object-cover shrink-0 bg-[#081020]"
+          />
           <div className="min-w-0">
             <h1 className="text-lg font-semibold text-slate-50 truncate">
               {hostDisplayName || SYSTEM_BRAND_NAME}

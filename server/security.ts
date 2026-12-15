@@ -185,3 +185,42 @@ export function verifyAgentAuth(token: string | undefined, config: PersistedSecu
   if (exp && exp >= Date.now()) return true;
   return verifySessionToken(token);
 }
+
+interface SpoolTicket {
+  spoolName: string;
+  expiresAt: number;
+}
+
+const spoolTickets = new Map<string, SpoolTicket>();
+
+export function issueSpoolTicket(spoolName: string): string {
+  const now = Date.now();
+  for (const [key, item] of spoolTickets.entries()) {
+    if (item.expiresAt < now) {
+      spoolTickets.delete(key);
+    }
+  }
+  const ticket = crypto.randomUUID();
+  spoolTickets.set(ticket, {
+    spoolName,
+    expiresAt: now + 120_000,
+  });
+  return ticket;
+}
+
+export function consumeSpoolTicket(ticket: string, spoolName: string): boolean {
+  const record = spoolTickets.get(ticket);
+  if (!record) return false;
+  spoolTickets.delete(ticket);
+  if (record.expiresAt < Date.now()) return false;
+  return record.spoolName === spoolName;
+}
+
+export function constantTimeEqualToken(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
