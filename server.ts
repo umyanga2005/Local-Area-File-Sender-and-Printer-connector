@@ -29,7 +29,10 @@ import { buildZipFromDirectory } from './server/zipBuilder.ts';
 import {
   applyGitHubUpdate,
   checkForGitHubUpdates,
+  fetchRemoteMobileApkFile,
+  getCurrentAppVersion,
   getCurrentUpdateStatus,
+  resolveMobileApkUpdate,
   type TokenProvider,
 } from './server/updater.ts';
 import {
@@ -89,6 +92,7 @@ import {
   verifySessionToken,
 } from './server/security.ts';
 import {
+  UPDATES_DIR,
   VAULT_DIR,
   classifyFile,
   computeSha256,
@@ -1962,6 +1966,30 @@ async function startServer(): Promise<void> {
     res.json({ token });
   });
 
+  const getResourcesRoots = (): string[] => {
+    const roots: string[] = [];
+    const envRes = (process.env.LOCALBRIDGE_RESOURCES_DIR || '').trim();
+    if (envRes) roots.push(path.resolve(envRes));
+    roots.push(process.cwd());
+    return roots;
+  };
+
+  const resolveBundledPath = (segments: string[], checkOverlay = false): string | null => {
+    const candidates: string[] = [];
+    if (checkOverlay) {
+      candidates.push(path.resolve(UPDATES_DIR, 'live-overlay', ...segments));
+    }
+    for (const root of getResourcesRoots()) {
+      candidates.push(path.resolve(root, ...segments));
+    }
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
   // One-click OS installers and User Guide documentation
   const INSTALLER_MAP: Record<string, { file: string; downloadName: string }> = {
     linux: { file: 'install-linux.sh', downloadName: 'install-linux.sh' },
@@ -1975,9 +2003,16 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Unknown OS installer target.' });
       return;
     }
-    const installersDir = path.resolve(process.cwd(), 'installers');
-    const resolved = path.resolve(installersDir, entry.file);
-    if (!resolved.startsWith(installersDir + path.sep) || !fs.existsSync(resolved)) {
+    let resolved: string | null = null;
+    for (const root of getResourcesRoots()) {
+      const installersDir = path.resolve(root, 'installers');
+      const candidate = path.resolve(installersDir, entry.file);
+      if (candidate.startsWith(installersDir + path.sep) && fs.existsSync(candidate)) {
+        resolved = candidate;
+        break;
+      }
+    }
+    if (!resolved) {
       res.status(404).json({ error: 'Installer file not found on host.' });
       return;
     }
@@ -1990,14 +2025,19 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/docs/guide', requireAuth, requireHostOrigin, (req, res) => {
-    const guidePath = path.resolve(process.cwd(), 'USER_GUIDE.md');
-    if (!fs.existsSync(guidePath)) {
+    const docType = req.query.doc === 'manual' ? 'USER_MANUAL.md' : 'USER_GUIDE.md';
+    const guidePath =
+      resolveBundledPath([docType], true) ||
+      resolveBundledPath(['USER_GUIDE.md'], true) ||
+      resolveBundledPath(['USER_MANUAL.md'], true);
+    if (!guidePath) {
       res.status(404).json({ error: 'User guide document not found.' });
       return;
     }
+    const downloadName = path.basename(guidePath);
     if (req.query.download === '1') {
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="USER_GUIDE.md"');
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
     } else {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     }
@@ -2005,18 +2045,21 @@ async function startServer(): Promise<void> {
   });
 
   function resolvePrebuiltAndroidApk(): string | null {
-    const candidates = [
-      path.resolve(process.cwd(), 'flutter_app', 'DragonGroup-LocalBridge-LAN.apk'),
-      path.resolve(
-        process.cwd(),
-        'flutter_app',
-        'build',
-        'app',
-        'outputs',
-        'flutter-apk',
-        'app-release.apk'
-      ),
-    ];
+    const candidates: string[] = [];
+    for (const root of getResourcesRoots()) {
+      candidates.push(
+        path.resolve(root, 'flutter_app', 'DragonGroup-LocalBridge-LAN.apk'),
+        path.resolve(
+          root,
+          'flutter_app',
+          'build',
+          'app',
+          'outputs',
+          'flutter-apk',
+          'app-release.apk'
+        )
+      );
+    }
     for (const candidate of candidates) {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
         return candidate;
@@ -2025,16 +2068,89 @@ async function startServer(): Promise<void> {
     return null;
   }
 
-  app.get('/api/mobile-app/status', requireAuth, (_req, res) => {
-    const flutterDir = path.resolve(process.cwd(), 'flutter_app');
+  function getLocalApkSummary() {
     const apkPath = resolvePrebuiltAndroidApk();
+    return {
+      path: apkPath,
+      exists: Boolean(apkPath),
+      sizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
+      filename: 'DragonGroup-LocalBridge-LAN.apk',
+    };
+  }
+
+  app.get('/api/mobile-app/status', requireAuth, (_req, res) => {
+    const flutterDir = resolveBundledPath(['flutter_app']);
+    const localApk = getLocalApkSummary();
     res.json({
-      hasSourceBundle: fs.existsSync(flutterDir),
-      apkReady: Boolean(apkPath),
-      apkSizeBytes: apkPath ? fs.statSync(apkPath).size : 0,
-      apkFilename: 'DragonGroup-LocalBridge-LAN.apk',
+      hasSourceBundle: Boolean(flutterDir),
+      apkReady: localApk.exists,
+      apkSizeBytes: localApk.sizeBytes,
+      apkFilename: localApk.filename,
       bundleFilename: 'DragonGroup-LocalBridge-Android.zip',
+      appVersion: getCurrentAppVersion(),
     });
+  });
+
+  app.get('/api/mobile-app/update-check', requireAuth, async (req, res) => {
+    const currentVersion =
+      typeof req.query.currentVersion === 'string' ? req.query.currentVersion : undefined;
+    const localApk = getLocalApkSummary();
+    try {
+      const resolution = await resolveMobileApkUpdate(
+        currentVersion,
+        githubTokenProvider,
+        {
+          exists: localApk.exists,
+          sizeBytes: localApk.sizeBytes,
+          filename: localApk.filename,
+        }
+      );
+      res.json(resolution.info);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to check Android APK updates.',
+      });
+    }
+  });
+
+  app.get('/api/mobile-app/remote-apk', requireAuth, async (_req, res) => {
+    const localApk = getLocalApkSummary();
+    try {
+      const resolution = await resolveMobileApkUpdate(
+        undefined,
+        githubTokenProvider,
+        {
+          exists: localApk.exists,
+          sizeBytes: localApk.sizeBytes,
+          filename: localApk.filename,
+        }
+      );
+      if (resolution.downloadUrl) {
+        const fetched = await fetchRemoteMobileApkFile(githubTokenProvider);
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${fetched.filename.replace(/"/g, '')}"`
+        );
+        res.setHeader('Content-Length', String(fetched.sizeBytes));
+        res.sendFile(fetched.filePath);
+        return;
+      }
+      if (localApk.path) {
+        res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+        res.setHeader(
+          'Content-Disposition',
+          'attachment; filename="DragonGroup-LocalBridge-LAN.apk"'
+        );
+        res.sendFile(localApk.path);
+        return;
+      }
+      res.status(404).json({ error: resolution.info.detail });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to fetch remote APK from GitHub.',
+      });
+    }
   });
 
   app.get('/api/mobile-app/apk', requireAuth, (_req, res) => {
@@ -2055,8 +2171,8 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/mobile-app/download', requireAuth, (_req, res) => {
-    const flutterDir = path.resolve(process.cwd(), 'flutter_app');
-    if (!fs.existsSync(flutterDir)) {
+    const flutterDir = resolveBundledPath(['flutter_app']);
+    if (!flutterDir) {
       res.status(404).json({ error: 'Flutter Android project folder not found on host.' });
       return;
     }
@@ -2113,15 +2229,19 @@ async function startServer(): Promise<void> {
 
   app.post('/api/system/apply-update', requireAuth, requireHostOrigin, (_req, res) => {
     const current = getCurrentUpdateStatus(githubTokenProvider);
-    if (!current.canAutoUpdate) {
+    if (
+      !current.canAutoUpdate &&
+      current.installMode !== 'packaged' &&
+      current.installMode !== 'archive'
+    ) {
       res.status(400).json({
-        error:
-          'Auto-update requires a git clone of the repository (.git folder not found in this directory).',
+        error: 'Automatic update is not configured for this installation.',
       });
       return;
     }
     if (
       current.state === 'pulling' ||
+      current.state === 'downloading' ||
       current.state === 'installing' ||
       current.state === 'building' ||
       current.state === 'restarting'
@@ -2181,8 +2301,19 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Vite dev middleware or static production build
-  const distDir = path.resolve(process.cwd(), 'dist');
+  // Vite dev middleware or static production build (supports packaged bundle + live-overlay updates)
+  const overlayDist = path.resolve(UPDATES_DIR, 'live-overlay', 'dist');
+  const distCandidates = [
+    fs.existsSync(path.resolve(overlayDist, 'index.html')) ? overlayDist : '',
+    process.env.LOCALBRIDGE_WEB_ROOT ? path.resolve(process.env.LOCALBRIDGE_WEB_ROOT) : '',
+    process.env.LOCALBRIDGE_RESOURCES_DIR
+      ? path.resolve(process.env.LOCALBRIDGE_RESOURCES_DIR, 'dist')
+      : '',
+    path.resolve(process.cwd(), 'dist'),
+  ].filter(Boolean);
+  const distDir =
+    distCandidates.find((dir) => fs.existsSync(path.resolve(dir, 'index.html'))) ||
+    path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
 
   if (isProd) {

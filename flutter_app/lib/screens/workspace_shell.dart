@@ -4,6 +4,7 @@ import '../constants/branding.dart';
 import '../models/workspace_models.dart';
 import '../state/lan_client_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/apk_update_sheet.dart';
 import 'printers_tab.dart';
 import 'shared_files_tab.dart';
 
@@ -122,6 +123,18 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  showApkUpdateSheet(context, ctrl);
+                },
+                icon: const Icon(Icons.system_update_outlined, size: 17),
+                label: const Text('Check App Updates (GitHub · v$kAppVersion)'),
+              ),
+            ),
           ],
         ),
       ),
@@ -181,6 +194,11 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           ],
         ),
         actions: [
+          IconButton(
+            onPressed: () => showApkUpdateSheet(context, ctrl),
+            icon: const Icon(Icons.system_update_outlined),
+            tooltip: 'Check APK updates on GitHub',
+          ),
           IconButton(
             onPressed: _openHostDetailsSheet,
             icon: const Icon(Icons.tune),

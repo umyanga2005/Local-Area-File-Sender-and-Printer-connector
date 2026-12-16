@@ -6,6 +6,7 @@ import type {
   HostFsPickerResult,
   HostShare,
   HostShareBrowseResult,
+  MobileApkUpdateInfo,
   MobileAppStatus,
   PrintJob,
   PrinterTarget,
@@ -1030,22 +1031,26 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
-  const downloadUserGuide = useCallback(async () => {
-    const res = await fetch('/api/docs/guide?download=1', {
-      headers: authHeaders(),
-    });
-    if (!res.ok) throw new Error('Failed to download User Guide.');
-    const text = await res.text();
-    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'USER_GUIDE.md';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  }, [authHeaders]);
+  const downloadUserGuide = useCallback(
+    async (docType: 'guide' | 'manual' = 'guide') => {
+      const qs = docType === 'manual' ? 'doc=manual&download=1' : 'download=1';
+      const res = await fetch(`/api/docs/guide?${qs}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error('Failed to download documentation.');
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = docType === 'manual' ? 'USER_MANUAL.md' : 'USER_GUIDE.md';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
+    [authHeaders]
+  );
 
   const fetchMobileAppStatus = useCallback(async (): Promise<MobileAppStatus> => {
     const res = await fetch('/api/mobile-app/status', {
@@ -1059,6 +1064,51 @@ export function useLanWorkspace() {
       throw new Error(data.error || 'Could not load Android app package status.');
     }
     return data;
+  }, [authHeaders]);
+
+  const checkMobileApkUpdates = useCallback(
+    async (currentVersion?: string): Promise<MobileApkUpdateInfo> => {
+      const qs = currentVersion
+        ? `?currentVersion=${encodeURIComponent(currentVersion)}`
+        : '';
+      const res = await fetch(`/api/mobile-app/update-check${qs}`, {
+        headers: authHeaders(),
+      });
+      const data = await readJsonSafe<MobileApkUpdateInfo & { error?: string }>(
+        res,
+        'Could not check GitHub for Android APK updates.'
+      );
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not check GitHub for Android APK updates.');
+      }
+      return data;
+    },
+    [authHeaders]
+  );
+
+  const downloadRemoteApk = useCallback(async () => {
+    const res = await fetch('/api/mobile-app/remote-apk', {
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const errData = await readJsonSafe<{ error?: string }>(
+        res,
+        'Could not download remote APK.'
+      ).catch(() => ({ error: 'Could not download remote APK.' }));
+      throw new Error(errData.error || 'Could not download remote APK.');
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/i);
+    const filename = match?.[1] || 'DragonGroup-LocalBridge-LAN.apk';
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }, [authHeaders]);
 
   const downloadAndroidBundle = useCallback(async () => {
@@ -1217,6 +1267,8 @@ export function useLanWorkspace() {
     downloadInstaller,
     downloadUserGuide,
     fetchMobileAppStatus,
+    checkMobileApkUpdates,
+    downloadRemoteApk,
     downloadAndroidBundle,
     downloadAndroidApk,
     updatePinConfig,

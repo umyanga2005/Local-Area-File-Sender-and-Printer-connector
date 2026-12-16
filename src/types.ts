@@ -115,6 +115,7 @@ export type UpdateState =
   | 'checking'
   | 'up-to-date'
   | 'update-available'
+  | 'downloading'
   | 'pulling'
   | 'installing'
   | 'building'
@@ -125,6 +126,16 @@ export type UpdateState =
 export interface AppUpdateStatus {
   state: UpdateState;
   repoUrl: string;
+  installMode?: 'git' | 'packaged' | 'archive';
+  updateMethod?: 'git-pull' | 'release-installer' | 'archive-overlay' | 'none';
+  currentVersion?: string | null;
+  latestVersion?: string | null;
+  releaseTag?: string | null;
+  releaseNotes?: string | null;
+  installerAssetName?: string | null;
+  installerAssetSizeBytes?: number | null;
+  downloadedInstallerPath?: string | null;
+  downloadProgress?: number | null;
   currentCommit: string | null;
   latestCommit: string | null;
   latestMessage: string | null;
@@ -144,6 +155,24 @@ export interface MobileAppStatus {
   apkSizeBytes: number;
   apkFilename: string;
   bundleFilename: string;
+  appVersion?: string;
+}
+
+export interface MobileApkUpdateInfo {
+  currentVersion: string | null;
+  latestVersion: string | null;
+  latestTag: string | null;
+  latestCommit: string | null;
+  updateAvailable: boolean;
+  apkAvailable: boolean;
+  source: 'local-host' | 'github-release' | 'github-actions' | 'none';
+  apkFilename: string;
+  apkSizeBytes: number;
+  releaseNotes: string | null;
+  checkedAt: string;
+  tokenConfigured: boolean;
+  authRequired: boolean;
+  detail: string;
 }
 
 export interface HostShare {

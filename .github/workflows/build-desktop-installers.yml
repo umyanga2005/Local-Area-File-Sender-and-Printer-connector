@@ -1,0 +1,108 @@
+name: Build Desktop Installers & Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+            cmd: npx electron-builder --linux deb AppImage
+          - os: macos-latest
+            platform: macos
+            cmd: npx electron-builder --mac dmg
+          - os: windows-latest
+            platform: windows
+            cmd: npx electron-builder --win nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install root dependencies & build frontend
+        run: |
+          npm install --include=dev
+          npm run build
+
+      - name: Install desktop packager & prepare bundle
+        working-directory: desktop
+        run: |
+          npm install
+          node scripts/prepare-bundle.mjs
+
+      - name: Package ${{ matrix.platform }} installer
+        working-directory: desktop
+        run: ${{ matrix.cmd }}
+
+      - name: Upload ${{ matrix.platform }} installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installers-${{ matrix.platform }}
+          path: |
+            desktop/release/*.deb
+            desktop/release/*.AppImage
+            desktop/release/*.dmg
+            desktop/release/*.exe
+
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build DragonGroup-LocalBridge-LAN.apk
+        working-directory: flutter_app
+        run: |
+          chmod +x build-android-apk.sh
+          ./build-android-apk.sh
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DragonGroup-LocalBridge-LAN-APK
+          path: flutter_app/DragonGroup-LocalBridge-LAN.apk
+
+  publish-github-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-desktop, build-android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Flatten release files
+        shell: bash
+        run: |
+          mkdir -p upload-files
+          find release-assets -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.exe" -o -name "*.apk" \) -exec cp {} upload-files/ \;
+          ls -lh upload-files/
+
+      - name: Attach installers & APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: upload-files/*
+          generate_release_notes: true

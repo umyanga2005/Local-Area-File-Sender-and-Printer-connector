@@ -1,19 +1,29 @@
-# LocalBridge LAN — Complete Setup & User Guide
+# DragonGroup LocalBridge LAN — Quick Setup & User Guide
 
-LocalBridge LAN turns any **Linux, macOS, or Windows** computer into a self-hosted **Local Area Network (LAN)** file-sharing and print hub. Once started on your host computer, every other machine, laptop, tablet, or phone on the same Wi-Fi or Ethernet network can connect using your local network link—with **zero internet access required**.
+> **Full Step-by-Step Manual:** See [`USER_MANUAL.md`](./USER_MANUAL.md) (and [`README.md`](./README.md)) for complete instructions covering native `.deb` / `.AppImage` / `.dmg` / `.exe` installers, Android `.apk` installation, Private GitHub updates, and troubleshooting.
+
+DragonGroup LocalBridge LAN turns any **Linux, macOS, or Windows** computer into a self-hosted **Local Area Network (LAN)** file-sharing and print hub. Once started on your host computer, every other machine, laptop, tablet, or phone on the same Wi-Fi or Ethernet network can connect using your local network link—with **zero internet access required**.
 
 ---
 
 ## 1. Host Requirements vs. Client Devices
 
-- **Host Machine (Linux, macOS, or Windows)**: Runs the LocalBridge LAN Node.js server (`0.0.0.0:3000`), stores shared files on its local disk, and dispatches print jobs. Requires **Node.js 20 or newer** (Node 22 LTS recommended).
-- **All Other LAN Devices (Clients)**: Require **no software installation**—just any modern web browser (Chrome, Firefox, Edge, Safari) on Windows, macOS, Linux, Android, or iOS.
+- **Host Machine (Desktop Software or Node.js):**
+  - **Native Desktop App (Recommended):** Install via `.exe` (Windows), `.dmg` (macOS), or `.deb` / `.AppImage` (Linux) from GitHub Releases (or built via `desktop/build-installers.sh` / `.bat`). **No Node.js required** on end-user machines.
+  - **Source / Script Mode:** Runs the server (`0.0.0.0:3000`) directly with **Node.js 20+**.
+- **All Other LAN Devices (Clients):** Connect from any modern web browser (Chrome, Firefox, Edge, Safari) with zero installs, or install the native Android app (**`DragonGroup-LocalBridge-LAN.apk`**).
 
 ---
 
-## 2. One-Click Installation & Desktop App Launch
+## 2. Installation & Desktop App Launch
 
-After exporting/downloading this project folder onto your host computer, run the installer for your operating system once. Each installer checks Node.js, builds the production app, and creates a one-click desktop launcher that starts the local server in the background and opens the workspace immediately.
+### Native Software Packages (`.exe`, `.dmg`, `.deb`, `.AppImage`)
+- **Windows:** Run `DragonGroup-LocalBridge-LAN-*-Setup.exe` and launch **DragonGroup LocalBridge LAN** from Desktop / Start Menu.
+- **macOS:** Open `DragonGroup-LocalBridge-LAN-*.dmg` and drag **DragonGroup LocalBridge LAN** into **Applications**.
+- **Linux (Debian/Ubuntu):** `sudo apt install ./DragonGroup-LocalBridge-LAN-*.deb` (or run `chmod +x *.AppImage && ./*.AppImage`).
+- **In-App Private GitHub Updates:** Open **Setup & Docs** → add your read-only GitHub PAT once → click **Update & Install** whenever a new Release is published.
+
+### Script Launchers (When Running From Cloned Source)
 
 ### Linux (Ubuntu, Debian, Fedora, Arch, Mint, Raspberry Pi)
 

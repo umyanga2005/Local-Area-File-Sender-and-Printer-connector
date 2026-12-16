@@ -2,14 +2,23 @@ import { execFile, spawn, type StdioOptions } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { AppUpdateStatus, UpdateState } from '../src/types.ts';
+import zlib from 'node:zlib';
+import type {
+  AppUpdateStatus,
+  MobileApkUpdateInfo,
+  UpdateState,
+} from '../src/types.ts';
+import { UPDATES_DIR, resolveUpdateStagingPath } from './storage.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const GITHUB_REPO_URL =
-  'https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector.git';
-export const GITHUB_COMMITS_API =
-  'https://api.github.com/repos/umyanga2005/Local-Area-File-Sender-and-Printer-connector/commits/HEAD';
+export const GITHUB_REPO_OWNER = 'umyanga2005';
+export const GITHUB_REPO_NAME = 'Local-Area-File-Sender-and-Printer-connector';
+export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}.git`;
+export const GITHUB_API_BASE = `https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`;
+export const GITHUB_COMMITS_API = `${GITHUB_API_BASE}/commits/HEAD`;
+
+const MAX_UPDATE_DOWNLOAD_BYTES = 300 * 1024 * 1024; // 300 MB cap
 
 interface GitHubCommitResponse {
   sha?: string;
@@ -21,22 +30,152 @@ interface GitHubCommitResponse {
   };
 }
 
+interface GitHubReleaseAsset {
+  id: number;
+  name: string;
+  size: number;
+  url: string;
+  browser_download_url: string;
+}
+
+interface GitHubReleaseResponse {
+  tag_name?: string;
+  name?: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  published_at?: string;
+  target_commitish?: string;
+  assets?: GitHubReleaseAsset[];
+}
+
+interface GitHubArtifactItem {
+  id: number;
+  name: string;
+  size_in_bytes: number;
+  expired: boolean;
+  archive_download_url: string;
+  created_at?: string;
+  workflow_run?: {
+    head_sha?: string;
+  };
+}
+
+interface BuildMeta {
+  version?: string;
+  commitSha?: string;
+  builtAt?: string;
+}
+
 export interface TokenProvider {
   getSavedToken: () => string | undefined;
 }
 
 let updateInProgress = false;
+let lastResolvedRelease: GitHubReleaseResponse | null = null;
+let lastMatchedAsset: GitHubReleaseAsset | null = null;
+
+function readEmbeddedBuildMeta(): BuildMeta {
+  const candidates = [
+    process.env.LOCALBRIDGE_RESOURCES_DIR
+      ? path.resolve(process.env.LOCALBRIDGE_RESOURCES_DIR, 'build-meta.json')
+      : '',
+    path.resolve(process.cwd(), 'build-meta.json'),
+    path.resolve(process.cwd(), 'desktop', 'build-meta.json'),
+  ].filter(Boolean);
+
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as BuildMeta;
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore invalid meta
+    }
+  }
+
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (pkg.version && pkg.version !== '0.0.0') {
+        return { version: pkg.version };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function getCurrentAppVersion(): string {
+  const envVer = (process.env.LOCALBRIDGE_APP_VERSION || '').trim();
+  if (envVer) return envVer.replace(/^v/i, '');
+  const meta = readEmbeddedBuildMeta();
+  if (meta.version && meta.version.trim()) {
+    return meta.version.trim().replace(/^v/i, '');
+  }
+  return '1.2.0';
+}
+
+export function getInstallMode(): 'git' | 'packaged' | 'archive' {
+  if (fs.existsSync(path.resolve(process.cwd(), '.git'))) {
+    return 'git';
+  }
+  if (process.env.LOCALBRIDGE_PACKAGED === '1' || Boolean(process.env.APPIMAGE)) {
+    return 'packaged';
+  }
+  return 'archive';
+}
+
+/**
+ * Compares two semver strings (ignoring leading 'v' or '+build').
+ * Returns 1 if b > a, 0 if equal, -1 if a > b.
+ */
+export function compareSemver(aRaw: string | null | undefined, bRaw: string | null | undefined): number {
+  const parse = (val?: string | null): number[] | null => {
+    if (!val) return null;
+    const cleaned = val.trim().replace(/^v/i, '').split(/[+-]/)[0];
+    const parts = cleaned.split('.').map((p) => Number.parseInt(p, 10));
+    if (parts.length === 0 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+      return null;
+    }
+    return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+  };
+
+  const a = parse(aRaw);
+  const b = parse(bRaw);
+  if (!a || !b) return 0;
+  for (let i = 0; i < 3; i++) {
+    if (b[i] > a[i]) return 1;
+    if (b[i] < a[i]) return -1;
+  }
+  return 0;
+}
 
 let currentStatus: AppUpdateStatus = {
   state: 'idle',
   repoUrl: GITHUB_REPO_URL,
+  installMode: getInstallMode(),
+  updateMethod: 'none',
+  currentVersion: getCurrentAppVersion(),
+  latestVersion: null,
+  releaseTag: null,
+  releaseNotes: null,
+  installerAssetName: null,
+  installerAssetSizeBytes: null,
+  downloadedInstallerPath: null,
+  downloadProgress: null,
   currentCommit: null,
   latestCommit: null,
   latestMessage: null,
   latestDate: null,
   checkedAt: null,
   updateAvailable: false,
-  canAutoUpdate: false,
+  canAutoUpdate: fs.existsSync(path.resolve(process.cwd(), '.git')) || getInstallMode() === 'packaged',
   tokenConfigured: false,
   tokenSource: 'none',
   authRequired: false,
@@ -69,11 +208,13 @@ export function sanitizeSecretText(text: string, token?: string): string {
 }
 
 export function getCurrentUpdateStatus(provider?: TokenProvider): AppUpdateStatus {
-  const hasGit = fs.existsSync(path.resolve(process.cwd(), '.git'));
+  const mode = getInstallMode();
   const tokenInfo = resolveTokenInfo(provider);
   return {
     ...currentStatus,
-    canAutoUpdate: hasGit,
+    installMode: mode,
+    currentVersion: getCurrentAppVersion(),
+    canAutoUpdate: mode === 'git' || Boolean(lastMatchedAsset) || mode === 'packaged',
     tokenConfigured: tokenInfo.source !== 'none',
     tokenSource: tokenInfo.source,
   };
@@ -84,13 +225,24 @@ function setStatus(
   onChange?: (status: AppUpdateStatus) => void,
   provider?: TokenProvider
 ): AppUpdateStatus {
-  const hasGit = fs.existsSync(path.resolve(process.cwd(), '.git'));
+  const mode = getInstallMode();
   const tokenInfo = resolveTokenInfo(provider);
+  const nextUpdateMethod =
+    patch.updateMethod ??
+    (mode === 'git'
+      ? 'git-pull'
+      : lastMatchedAsset
+        ? 'release-installer'
+        : currentStatus.updateMethod || 'none');
+
   currentStatus = {
     ...currentStatus,
     ...patch,
     repoUrl: GITHUB_REPO_URL,
-    canAutoUpdate: hasGit,
+    installMode: mode,
+    currentVersion: getCurrentAppVersion(),
+    updateMethod: nextUpdateMethod,
+    canAutoUpdate: mode === 'git' || Boolean(lastMatchedAsset) || nextUpdateMethod === 'archive-overlay',
     tokenConfigured: tokenInfo.source !== 'none',
     tokenSource: tokenInfo.source,
   };
@@ -122,18 +274,15 @@ async function runGit(args: string[], timeoutMs = 15_000, token?: string): Promi
     });
     return stdout.trim();
   } catch (err) {
-    const rawMsg =
-      err instanceof Error ? err.message : 'Git command failed.';
+    const rawMsg = err instanceof Error ? err.message : 'Git command failed.';
     throw new Error(sanitizeSecretText(rawMsg, token));
   }
 }
 
 async function resolveEffectiveRemote(token?: string): Promise<string> {
-  // When a PAT is provided, HTTPS with extraheader works regardless of whether origin uses SSH or HTTPS.
   if (token && token.trim()) {
     return GITHUB_REPO_URL;
   }
-  // Otherwise prefer the repo's configured origin (allows SSH keys or OS credential helpers).
   if (fs.existsSync(path.resolve(process.cwd(), '.git'))) {
     try {
       const originUrl = await runGit(['remote', 'get-url', 'origin'], 4000);
@@ -177,16 +326,21 @@ async function runNpm(
 }
 
 async function getLocalGitHead(): Promise<{ full: string; short: string } | null> {
-  if (!fs.existsSync(path.resolve(process.cwd(), '.git'))) {
-    return null;
+  if (fs.existsSync(path.resolve(process.cwd(), '.git'))) {
+    try {
+      const full = await runGit(['rev-parse', 'HEAD'], 5000);
+      if (full) {
+        return { full, short: full.slice(0, 7) };
+      }
+    } catch {
+      // ignore
+    }
   }
-  try {
-    const full = await runGit(['rev-parse', 'HEAD'], 5000);
-    if (!full) return null;
-    return { full, short: full.slice(0, 7) };
-  } catch {
-    return null;
+  const meta = readEmbeddedBuildMeta();
+  if (meta.commitSha && /^[0-9a-f]{7,40}$/i.test(meta.commitSha)) {
+    return { full: meta.commitSha, short: meta.commitSha.slice(0, 7) };
   }
+  return null;
 }
 
 type RemoteHeadOutcome =
@@ -222,21 +376,211 @@ function isGitAuthFailure(message: string): boolean {
   );
 }
 
+function buildGitHubHeaders(token?: string, accept = 'application/vnd.github+json'): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: accept,
+    'User-Agent': 'DragonGroup-LocalBridge-Updater',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token && token.trim()) {
+    headers.Authorization = `Bearer ${token.trim()}`;
+  }
+  return headers;
+}
+
+function isAllowedGitHubDownloadHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'github.com' ||
+    host === 'api.github.com' ||
+    host === 'codeload.github.com' ||
+    host.endsWith('.github.com') ||
+    host.endsWith('.githubusercontent.com') ||
+    host.endsWith('.blob.core.windows.net') ||
+    host.endsWith('.s3.amazonaws.com')
+  );
+}
+
+/**
+ * Fetches binary asset/archive from GitHub API safely, stripping the Bearer
+ * Authorization header on redirects to external S3/Azure CDN hosts.
+ */
+async function downloadGitHubBinary(
+  initialUrl: string,
+  token: string | undefined,
+  accept: string,
+  onProgress?: (pct: number) => void
+): Promise<Buffer> {
+  let currentUrl = initialUrl;
+  let res: Response | null = null;
+
+  for (let hop = 0; hop < 5; hop++) {
+    const parsed = new URL(currentUrl);
+    if (parsed.protocol !== 'https:' || !isAllowedGitHubDownloadHost(parsed.hostname)) {
+      throw new Error(`Blocked unexpected download redirect host: ${parsed.hostname}`);
+    }
+
+    const isGitHubApi = parsed.hostname === 'api.github.com' || parsed.hostname === 'github.com';
+    const headers: Record<string, string> = {
+      'User-Agent': 'DragonGroup-LocalBridge-Updater',
+      Accept: accept,
+    };
+    if (isGitHubApi && token && token.trim()) {
+      headers.Authorization = `Bearer ${token.trim()}`;
+    }
+
+    res = await fetch(currentUrl, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(120_000),
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        throw new Error(`GitHub download redirect (${res.status}) missing location.`);
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok || !res.body) {
+    throw new Error(`GitHub asset download failed (HTTP ${res?.status ?? 0}).`);
+  }
+
+  const contentLength = Number(res.headers.get('content-length') || '0');
+  if (contentLength > MAX_UPDATE_DOWNLOAD_BYTES) {
+    throw new Error('Update package exceeds maximum allowed size (300 MB).');
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalRead = 0;
+  let lastReportedPct = -1;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      totalRead += value.byteLength;
+      if (totalRead > MAX_UPDATE_DOWNLOAD_BYTES) {
+        throw new Error('Update package exceeded maximum allowed size (300 MB).');
+      }
+      chunks.push(Buffer.from(value));
+      if (contentLength > 0 && onProgress) {
+        const pct = Math.min(99, Math.round((totalRead / contentLength) * 100));
+        if (pct !== lastReportedPct) {
+          lastReportedPct = pct;
+          onProgress(pct);
+        }
+      }
+    }
+  }
+
+  onProgress?.(100);
+  return Buffer.concat(chunks);
+}
+
+async function fetchLatestGitHubRelease(
+  token?: string
+): Promise<{ release: GitHubReleaseResponse | null; authRequired: boolean; reason?: string }> {
+  try {
+    const res = await fetch(`${GITHUB_API_BASE}/releases?per_page=5`, {
+      headers: buildGitHubHeaders(token),
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        release: null,
+        authRequired: true,
+        reason: 'GitHub rejected the access token while checking Releases.',
+      };
+    }
+    if (res.status === 404) {
+      return {
+        release: null,
+        authRequired: !token,
+        reason: token
+          ? 'Repository releases returned 404 (verify token Contents read permission).'
+          : 'Repository is private. Add a GitHub Personal Access Token to check Releases.',
+      };
+    }
+    if (!res.ok) {
+      return { release: null, authRequired: false };
+    }
+
+    const list = (await res.json()) as GitHubReleaseResponse[];
+    const picked = Array.isArray(list)
+      ? list.find((r) => !r.draft) || null
+      : null;
+    return { release: picked, authRequired: false };
+  } catch {
+    return { release: null, authRequired: false };
+  }
+}
+
+function selectMatchingOsInstallerAsset(release: GitHubReleaseResponse | null): GitHubReleaseAsset | null {
+  if (!release || !Array.isArray(release.assets) || release.assets.length === 0) {
+    return null;
+  }
+
+  const assets = release.assets;
+  const arch = process.arch; // x64 | arm64 | ia32
+
+  if (process.platform === 'win32') {
+    const exeAssets = assets.filter((a) => a.name.toLowerCase().endsWith('.exe'));
+    return (
+      exeAssets.find((a) => a.name.toLowerCase().includes(arch)) ||
+      exeAssets.find((a) => a.name.toLowerCase().includes('setup')) ||
+      exeAssets[0] ||
+      null
+    );
+  }
+
+  if (process.platform === 'darwin') {
+    const dmgAssets = assets.filter((a) => a.name.toLowerCase().endsWith('.dmg'));
+    return (
+      dmgAssets.find((a) => a.name.toLowerCase().includes(arch)) ||
+      dmgAssets.find((a) => a.name.toLowerCase().includes('universal')) ||
+      dmgAssets[0] ||
+      null
+    );
+  }
+
+  if (process.platform === 'linux') {
+    const appImages = assets.filter((a) => a.name.toLowerCase().endsWith('.appimage'));
+    const debs = assets.filter((a) => a.name.toLowerCase().endsWith('.deb'));
+    const debArch = arch === 'arm64' ? 'arm64' : 'amd64';
+    const appArch = arch === 'arm64' ? 'arm64' : 'x86_64';
+
+    if (process.env.APPIMAGE && appImages.length > 0) {
+      return (
+        appImages.find((a) => a.name.toLowerCase().includes(appArch)) ||
+        appImages[0]
+      );
+    }
+    if (debs.length > 0) {
+      return (
+        debs.find((a) => a.name.toLowerCase().includes(debArch)) ||
+        debs[0]
+      );
+    }
+    return appImages[0] || null;
+  }
+
+  return null;
+}
+
 async function fetchRemoteHeadInfo(token?: string): Promise<RemoteHeadOutcome> {
   let apiAuthReason: string | null = null;
   let apiNetworkFailed = false;
 
   try {
-    const headers: Record<string, string> = {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'LocalBridge-LAN-Updater',
-    };
-    if (token && token.trim()) {
-      headers.Authorization = `Bearer ${token.trim()}`;
-    }
-
     const res = await fetch(GITHUB_COMMITS_API, {
-      headers,
+      headers: buildGitHubHeaders(token),
       signal: AbortSignal.timeout(8000),
     });
 
@@ -264,7 +608,7 @@ async function fetchRemoteHeadInfo(token?: string): Promise<RemoteHeadOutcome> {
     apiNetworkFailed = true;
   }
 
-  // Fallback to git ls-remote (supports SSH keys, local git credential store, or PAT extraheader)
+  // Fallback to git ls-remote when .git or git CLI is available
   try {
     const remote = await resolveEffectiveRemote(token);
     const out = await runGit(['ls-remote', remote, 'HEAD'], 10_000, token);
@@ -313,26 +657,40 @@ export async function checkForGitHubUpdates(
 
   const tokenInfo = resolveTokenInfo(provider);
   const localHead = await getLocalGitHead();
+  const currentVersion = getCurrentAppVersion();
+  const mode = getInstallMode();
 
   setStatus(
     {
       state: 'checking',
       currentCommit: localHead?.short || null,
+      currentVersion,
       authRequired: false,
-      detail: 'Checking GitHub for updates...',
+      detail: 'Checking private GitHub repository & releases...',
     },
     onChange,
     provider
   );
 
-  const remoteOutcome = await fetchRemoteHeadInfo(tokenInfo.token);
-  const checkedAt = new Date().toISOString();
+  const [remoteOutcome, releaseResult] = await Promise.all([
+    fetchRemoteHeadInfo(tokenInfo.token),
+    fetchLatestGitHubRelease(tokenInfo.token),
+  ]);
 
-  if (remoteOutcome.kind === 'auth-required') {
+  const checkedAt = new Date().toISOString();
+  lastResolvedRelease = releaseResult.release;
+  lastMatchedAsset = selectMatchingOsInstallerAsset(releaseResult.release);
+
+  const releaseTag = releaseResult.release?.tag_name?.trim() || null;
+  const releaseVersion = releaseTag ? releaseTag.replace(/^v/i, '') : null;
+  const releaseNotes = releaseResult.release?.body?.trim() || null;
+
+  if (remoteOutcome.kind === 'auth-required' && !releaseResult.release) {
     return setStatus(
       {
         state: 'error',
         currentCommit: localHead?.short || null,
+        currentVersion,
         checkedAt,
         updateAvailable: false,
         authRequired: true,
@@ -343,11 +701,12 @@ export async function checkForGitHubUpdates(
     );
   }
 
-  if (remoteOutcome.kind === 'offline') {
+  if (remoteOutcome.kind === 'offline' && !releaseResult.release) {
     return setStatus(
       {
         state: 'offline',
         currentCommit: localHead?.short || null,
+        currentVersion,
         checkedAt,
         updateAvailable: false,
         authRequired: false,
@@ -358,40 +717,405 @@ export async function checkForGitHubUpdates(
     );
   }
 
-  if (!localHead) {
+  const latestCommit = remoteOutcome.kind === 'ok' ? remoteOutcome.short : null;
+  const latestMessage =
+    remoteOutcome.kind === 'ok'
+      ? remoteOutcome.message
+      : releaseResult.release?.name || releaseTag || null;
+  const latestDate =
+    remoteOutcome.kind === 'ok'
+      ? remoteOutcome.date
+      : releaseResult.release?.published_at || null;
+
+  const commitDiffers =
+    remoteOutcome.kind === 'ok' &&
+    Boolean(localHead) &&
+    localHead!.full.toLowerCase() !== remoteOutcome.full.toLowerCase();
+
+  const semverNewer = releaseVersion
+    ? compareSemver(currentVersion, releaseVersion) > 0
+    : false;
+
+  if (mode === 'git') {
+    const hasUpdate = commitDiffers || semverNewer;
     return setStatus(
       {
-        state: 'up-to-date',
-        currentCommit: null,
-        latestCommit: remoteOutcome.short,
-        latestMessage: remoteOutcome.message,
-        latestDate: remoteOutcome.date,
+        state: hasUpdate ? 'update-available' : 'up-to-date',
+        updateMethod: 'git-pull',
+        currentCommit: localHead?.short || null,
+        latestCommit,
+        latestMessage,
+        latestDate,
+        currentVersion,
+        latestVersion: releaseVersion,
+        releaseTag,
+        releaseNotes,
+        installerAssetName: lastMatchedAsset?.name || null,
+        installerAssetSizeBytes: lastMatchedAsset?.size || null,
         checkedAt,
-        updateAvailable: false,
+        updateAvailable: hasUpdate,
         authRequired: false,
-        detail:
-          'Installed without a .git folder. Clone from GitHub to enable one-click auto-updates.',
+        detail: hasUpdate
+          ? `New update available (${releaseTag || latestCommit || 'HEAD'}).`
+          : `Up to date (${localHead?.short || `v${currentVersion}`}).`,
       },
       onChange,
       provider
     );
   }
 
-  const hasUpdate = localHead.full.toLowerCase() !== remoteOutcome.full.toLowerCase();
+  // Packaged desktop (.deb / .AppImage / .exe / .dmg) or archive install
+  const hasReleaseInstaller = Boolean(lastMatchedAsset) && (semverNewer || commitDiffers);
+  const hasUpdate = semverNewer || commitDiffers;
+  const method = lastMatchedAsset
+    ? 'release-installer'
+    : 'archive-overlay';
+
+  let detail: string;
+  if (hasReleaseInstaller && lastMatchedAsset) {
+    detail = `Update ${releaseTag || latestCommit} ready (${lastMatchedAsset.name}). Click Update & Install.`;
+  } else if (hasUpdate && !lastMatchedAsset) {
+    detail = `New commit ${latestCommit || ''} found on GitHub. Click Update to fetch latest runtime overlay or publish a Release installer.`;
+  } else if (releaseTag && compareSemver(currentVersion, releaseVersion) === 0 && !commitDiffers) {
+    detail = `Up to date (v${currentVersion}${localHead ? ` · ${localHead.short}` : ''}).`;
+  } else {
+    detail = `Installed v${currentVersion}${localHead ? ` (${localHead.short})` : ''}${latestCommit ? ` · GitHub HEAD ${latestCommit}` : ''}.`;
+  }
 
   return setStatus(
     {
       state: hasUpdate ? 'update-available' : 'up-to-date',
-      currentCommit: localHead.short,
-      latestCommit: remoteOutcome.short,
-      latestMessage: remoteOutcome.message,
-      latestDate: remoteOutcome.date,
+      updateMethod: method,
+      currentCommit: localHead?.short || null,
+      latestCommit,
+      latestMessage,
+      latestDate,
+      currentVersion,
+      latestVersion: releaseVersion,
+      releaseTag,
+      releaseNotes,
+      installerAssetName: lastMatchedAsset?.name || null,
+      installerAssetSizeBytes: lastMatchedAsset?.size || null,
       checkedAt,
       updateAvailable: hasUpdate,
       authRequired: false,
-      detail: hasUpdate
-        ? `New commit ${remoteOutcome.short} is ready on GitHub.`
-        : `Up to date (${localHead.short}).`,
+      detail,
+    },
+    onChange,
+    provider
+  );
+}
+
+/**
+ * Pure-Node safe TAR (ustar) extractor with strict path confinement and no shell execution.
+ */
+function extractSafeTarGzSubtree(
+  tarGzBytes: Buffer,
+  destRoot: string,
+  wantedTopDirs: string[]
+): number {
+  const tarBuf = zlib.gunzipSync(tarGzBytes);
+  let offset = 0;
+  let extracted = 0;
+  const normalizedRoot = path.resolve(destRoot);
+  fs.mkdirSync(normalizedRoot, { recursive: true });
+
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512);
+    offset += 512;
+
+    if (header.every((b) => b === 0)) {
+      break;
+    }
+
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const fullHeaderPath = rawPrefix ? `${rawPrefix}/${rawName}` : rawName;
+    const typeFlag = String.fromCharCode(header[156] || 48);
+    const sizeOctal = header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim();
+    const fileSize = sizeOctal ? Number.parseInt(sizeOctal, 8) : 0;
+
+    if (!Number.isFinite(fileSize) || fileSize < 0) {
+      break;
+    }
+
+    const paddedSize = Math.ceil(fileSize / 512) * 512;
+    const fileBytes = tarBuf.subarray(offset, offset + fileSize);
+    offset += paddedSize;
+
+    // Only extract regular files ('0' or '\0')
+    if (typeFlag !== '0' && typeFlag !== '\0') {
+      continue;
+    }
+
+    // GitHub tarball wraps files under "<owner>-<repo>-<sha>/..."
+    const slashIdx = fullHeaderPath.indexOf('/');
+    const relFromRepo = slashIdx >= 0 ? fullHeaderPath.slice(slashIdx + 1) : fullHeaderPath;
+    if (!relFromRepo || relFromRepo.includes('..') || path.isAbsolute(relFromRepo)) {
+      continue;
+    }
+
+    const cleanParts = relFromRepo.split('/').filter((p) => p && p !== '.');
+    if (cleanParts.length === 0 || !wantedTopDirs.includes(cleanParts[0])) {
+      continue;
+    }
+
+    const targetPath = path.resolve(normalizedRoot, ...cleanParts);
+    if (!targetPath.startsWith(normalizedRoot + path.sep)) {
+      continue;
+    }
+
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, fileBytes);
+    extracted++;
+  }
+
+  return extracted;
+}
+
+/**
+ * Pure-Node PKZIP extractor for a single entry matching suffix (used to extract .apk from GitHub Actions artifact ZIP).
+ */
+function extractFirstMatchingZipEntry(
+  zipBuf: Buffer,
+  extensionSuffix: string
+): { name: string; data: Buffer } | null {
+  let offset = 0;
+  while (offset + 30 <= zipBuf.length) {
+    const sig = zipBuf.readUInt32LE(offset);
+    if (sig !== 0x04034b50) {
+      break;
+    }
+    const flags = zipBuf.readUInt16LE(offset + 6);
+    const method = zipBuf.readUInt16LE(offset + 8);
+    const compSize = zipBuf.readUInt32LE(offset + 18);
+    const nameLen = zipBuf.readUInt16LE(offset + 26);
+    const extraLen = zipBuf.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const nameEnd = nameStart + nameLen;
+    if (nameEnd > zipBuf.length) break;
+
+    const entryName = zipBuf.subarray(nameStart, nameEnd).toString('utf8');
+    const dataStart = nameEnd + extraLen;
+
+    // Handle streaming data descriptor (bit 3) if compSize == 0
+    let actualCompSize = compSize;
+    if ((flags & 0x08) !== 0 && actualCompSize === 0) {
+      // Search central directory for true size
+      const cdResult = findEntryFromCentralDirectory(zipBuf, entryName);
+      if (!cdResult) break;
+      actualCompSize = cdResult.compSize;
+    }
+
+    const dataEnd = dataStart + actualCompSize;
+    if (dataEnd > zipBuf.length) break;
+
+    const cleanName = path.basename(entryName);
+    if (
+      !entryName.includes('..') &&
+      cleanName.toLowerCase().endsWith(extensionSuffix.toLowerCase())
+    ) {
+      const payload = zipBuf.subarray(dataStart, dataEnd);
+      if (method === 0) {
+        return { name: cleanName, data: Buffer.from(payload) };
+      }
+      if (method === 8) {
+        return { name: cleanName, data: zlib.inflateRawSync(payload) };
+      }
+    }
+
+    offset = dataEnd + ((flags & 0x08) !== 0 ? 16 : 0);
+  }
+
+  // Fallback scan via central directory in case local headers used data descriptors
+  const cdEntry = scanCentralDirectoryForSuffix(zipBuf, extensionSuffix);
+  if (cdEntry) {
+    const lhOffset = cdEntry.localHeaderOffset;
+    if (lhOffset + 30 <= zipBuf.length && zipBuf.readUInt32LE(lhOffset) === 0x04034b50) {
+      const nameLen = zipBuf.readUInt16LE(lhOffset + 26);
+      const extraLen = zipBuf.readUInt16LE(lhOffset + 28);
+      const dataStart = lhOffset + 30 + nameLen + extraLen;
+      const dataEnd = dataStart + cdEntry.compSize;
+      if (dataEnd <= zipBuf.length) {
+        const payload = zipBuf.subarray(dataStart, dataEnd);
+        if (cdEntry.method === 0) {
+          return { name: path.basename(cdEntry.name), data: Buffer.from(payload) };
+        }
+        if (cdEntry.method === 8) {
+          return { name: path.basename(cdEntry.name), data: zlib.inflateRawSync(payload) };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function findEntryFromCentralDirectory(
+  zipBuf: Buffer,
+  targetName: string
+): { compSize: number; method: number; localHeaderOffset: number } | null {
+  const found = scanCentralDirectory(zipBuf, (name) => name === targetName);
+  return found;
+}
+
+function scanCentralDirectoryForSuffix(
+  zipBuf: Buffer,
+  suffix: string
+): { name: string; compSize: number; method: number; localHeaderOffset: number } | null {
+  return scanCentralDirectory(
+    zipBuf,
+    (name) => !name.includes('..') && name.toLowerCase().endsWith(suffix.toLowerCase())
+  );
+}
+
+function scanCentralDirectory(
+  zipBuf: Buffer,
+  predicate: (name: string) => boolean
+): { name: string; compSize: number; method: number; localHeaderOffset: number } | null {
+  for (let i = zipBuf.length - 22; i >= 0; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      const cdOffset = zipBuf.readUInt32LE(i + 16);
+      const totalEntries = zipBuf.readUInt16LE(i + 10);
+      let pos = cdOffset;
+      for (let e = 0; e < totalEntries && pos + 46 <= zipBuf.length; e++) {
+        if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+        const method = zipBuf.readUInt16LE(pos + 10);
+        const compSize = zipBuf.readUInt32LE(pos + 20);
+        const nameLen = zipBuf.readUInt16LE(pos + 28);
+        const extraLen = zipBuf.readUInt16LE(pos + 30);
+        const commentLen = zipBuf.readUInt16LE(pos + 32);
+        const localHeaderOffset = zipBuf.readUInt32LE(pos + 42);
+        const name = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+        if (predicate(name)) {
+          return { name, compSize, method, localHeaderOffset };
+        }
+        pos += 46 + nameLen + extraLen + commentLen;
+      }
+      break;
+    }
+  }
+  return null;
+}
+
+async function launchDownloadedInstaller(
+  downloadedPath: string,
+  prepareForRestart: () => Promise<void>,
+  onChange: (status: AppUpdateStatus) => void,
+  provider?: TokenProvider
+): Promise<void> {
+  const ext = path.extname(downloadedPath).toLowerCase();
+
+  // Linux AppImage atomic self-replacement
+  if (process.platform === 'linux' && ext === '.appimage') {
+    fs.chmodSync(downloadedPath, 0o755);
+    const currentAppImage = process.env.APPIMAGE;
+    if (currentAppImage && fs.existsSync(currentAppImage)) {
+      const backupPath = `${currentAppImage}.bak`;
+      try {
+        if (fs.existsSync(backupPath)) fs.unlinkSync(backupPath);
+        fs.renameSync(currentAppImage, backupPath);
+        fs.copyFileSync(downloadedPath, currentAppImage);
+        fs.chmodSync(currentAppImage, 0o755);
+      } catch (err) {
+        // Restore backup if replacement failed
+        if (fs.existsSync(backupPath) && !fs.existsSync(currentAppImage)) {
+          fs.renameSync(backupPath, currentAppImage);
+        }
+        throw err;
+      }
+
+      setStatus(
+        {
+          state: 'restarting',
+          downloadedInstallerPath: downloadedPath,
+          detail: 'New AppImage installed! Relaunching DragonGroup LocalBridge LAN...',
+        },
+        onChange,
+        provider
+      );
+
+      await new Promise((r) => setTimeout(r, 400));
+      await prepareForRestart();
+      const child = spawn(currentAppImage, [], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      setTimeout(() => process.exit(0), 200);
+      return;
+    }
+  }
+
+  if (process.platform === 'win32' && ext === '.exe') {
+    setStatus(
+      {
+        state: 'restarting',
+        downloadedInstallerPath: downloadedPath,
+        detail: `Launching ${path.basename(downloadedPath)} installer...`,
+      },
+      onChange,
+      provider
+    );
+    await new Promise((r) => setTimeout(r, 400));
+    await prepareForRestart();
+    const child = spawn(downloadedPath, [], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    setTimeout(() => process.exit(0), 250);
+    return;
+  }
+
+  if (process.platform === 'darwin' && ext === '.dmg') {
+    const child = spawn('open', [downloadedPath], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    setStatus(
+      {
+        state: 'up-to-date',
+        updateAvailable: false,
+        downloadedInstallerPath: downloadedPath,
+        detail: `Opened ${path.basename(downloadedPath)}. Drag DragonGroup LocalBridge LAN to Applications to finish updating.`,
+      },
+      onChange,
+      provider
+    );
+    return;
+  }
+
+  if (process.platform === 'linux') {
+    try {
+      const child = spawn('xdg-open', [downloadedPath], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+    } catch {
+      // ignore headless environments without xdg-open
+    }
+    setStatus(
+      {
+        state: 'up-to-date',
+        updateAvailable: false,
+        downloadedInstallerPath: downloadedPath,
+        detail: `Update package saved to ${downloadedPath}. Open or install via your package manager.`,
+      },
+      onChange,
+      provider
+    );
+    return;
+  }
+
+  setStatus(
+    {
+      state: 'up-to-date',
+      updateAvailable: false,
+      downloadedInstallerPath: downloadedPath,
+      detail: `Update package downloaded to ${downloadedPath}.`,
     },
     onChange,
     provider
@@ -407,78 +1131,162 @@ export async function applyGitHubUpdate(
     throw new Error('An update is already in progress.');
   }
 
-  if (!fs.existsSync(path.resolve(process.cwd(), '.git'))) {
-    throw new Error(
-      'This folder does not contain .git metadata. Clone the repository from GitHub to use automatic updates.'
-    );
-  }
-
+  const mode = getInstallMode();
   const tokenInfo = resolveTokenInfo(provider);
   updateInProgress = true;
-  const setStep = (state: UpdateState, detail: string) =>
-    setStatus({ state, detail, authRequired: false }, onChange, provider);
+  const setStep = (state: UpdateState, detail: string, extra?: Partial<AppUpdateStatus>) =>
+    setStatus({ state, detail, authRequired: false, ...extra }, onChange, provider);
 
   try {
-    setStep('pulling', 'Pulling latest commits from GitHub...');
-    const remote = await resolveEffectiveRemote(tokenInfo.token);
-    await runGit(['pull', '--ff-only', remote, 'HEAD'], 60_000, tokenInfo.token);
+    if (mode === 'git') {
+      setStep('pulling', 'Pulling latest commits from GitHub...');
+      const remote = await resolveEffectiveRemote(tokenInfo.token);
+      await runGit(['pull', '--ff-only', remote, 'HEAD'], 60_000, tokenInfo.token);
 
-    setStep('installing', 'Installing updated dependencies...');
-    await runNpm(['install', '--legacy-peer-deps', '--include=dev'], 180_000, {
-      includeDev: true,
+      setStep('installing', 'Installing updated dependencies...');
+      await runNpm(['install', '--legacy-peer-deps', '--include=dev'], 180_000, {
+        includeDev: true,
+      });
+
+      setStep('building', 'Rebuilding DragonGroup LocalBridge LAN web interface...');
+      await runNpm(['run', 'build'], 180_000);
+
+      const newHead = await getLocalGitHead();
+      setStatus(
+        {
+          state: 'restarting',
+          currentCommit: newHead?.short || currentStatus.currentCommit,
+          latestCommit: newHead?.short || currentStatus.latestCommit,
+          updateAvailable: false,
+          authRequired: false,
+          checkedAt: new Date().toISOString(),
+          detail: 'Update complete! Restarting server now...',
+        },
+        onChange,
+        provider
+      );
+
+      await new Promise((r) => setTimeout(r, 450));
+      await prepareForRestart();
+
+      const tsxCli = path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs');
+      const serverEntry = path.resolve(process.cwd(), 'server.ts');
+      const args = fs.existsSync(tsxCli) ? [tsxCli, serverEntry] : [serverEntry];
+
+      let stdioOption: StdioOptions = 'ignore';
+      try {
+        const logDir = path.resolve(UPDATES_DIR, '..');
+        fs.mkdirSync(logDir, { recursive: true });
+        const logFd = fs.openSync(path.resolve(logDir, 'server.log'), 'a');
+        stdioOption = ['ignore', logFd, logFd];
+      } catch {
+        stdioOption = 'ignore';
+      }
+
+      const child = spawn(process.execPath, args, {
+        cwd: process.cwd(),
+        env: { ...process.env },
+        detached: true,
+        stdio: stdioOption,
+      });
+      child.unref();
+
+      setTimeout(() => {
+        process.exit(0);
+      }, 150);
+      return;
+    }
+
+    // Packaged / Archive install update path
+    if (!lastMatchedAsset) {
+      const releaseRes = await fetchLatestGitHubRelease(tokenInfo.token);
+      lastResolvedRelease = releaseRes.release;
+      lastMatchedAsset = selectMatchingOsInstallerAsset(releaseRes.release);
+    }
+
+    if (lastMatchedAsset) {
+      const asset = lastMatchedAsset;
+      setStep('downloading', `Downloading ${asset.name} from private GitHub Release...`, {
+        downloadProgress: 0,
+      });
+
+      const binary = await downloadGitHubBinary(
+        asset.url,
+        tokenInfo.token,
+        'application/octet-stream',
+        (pct) => {
+          setStep('downloading', `Downloading ${asset.name} (${pct}%)...`, {
+            downloadProgress: pct,
+          });
+        }
+      );
+
+      const stagedInstallerPath = resolveUpdateStagingPath(asset.name);
+      fs.writeFileSync(stagedInstallerPath, binary);
+
+      setStep('installing', `Preparing ${asset.name}...`, {
+        downloadProgress: 100,
+        downloadedInstallerPath: stagedInstallerPath,
+      });
+
+      await launchDownloadedInstaller(stagedInstallerPath, prepareForRestart, onChange, provider);
+      updateInProgress = false;
+      return;
+    }
+
+    // Fallback: download repository tarball and extract prebuilt dist/docs if present
+    setStep('downloading', 'Downloading repository archive from private GitHub...', {
+      downloadProgress: 0,
     });
+    const tarGz = await downloadGitHubBinary(
+      `${GITHUB_API_BASE}/tarball/HEAD`,
+      tokenInfo.token,
+      'application/vnd.github+json',
+      (pct) => {
+        setStep('downloading', `Downloading archive (${pct}%)...`, {
+          downloadProgress: pct,
+        });
+      }
+    );
 
-    setStep('building', 'Rebuilding LocalBridge LAN web interface...');
-    await runNpm(['run', 'build'], 180_000);
+    const liveOverlayDir = path.resolve(UPDATES_DIR, 'live-overlay');
+    fs.rmSync(liveOverlayDir, { recursive: true, force: true });
+    const count = extractSafeTarGzSubtree(tarGz, liveOverlayDir, [
+      'dist',
+      'public',
+      'USER_GUIDE.md',
+      'USER_MANUAL.md',
+    ]);
 
-    const newHead = await getLocalGitHead();
+    const overlayDist = path.resolve(liveOverlayDir, 'dist');
+    if (count > 0 && fs.existsSync(path.resolve(overlayDist, 'index.html'))) {
+      setStatus(
+        {
+          state: 'restarting',
+          updateAvailable: false,
+          checkedAt: new Date().toISOString(),
+          detail: 'Downloaded updated web bundle. Relaunch the desktop app to apply.',
+        },
+        onChange,
+        provider
+      );
+      updateInProgress = false;
+      return;
+    }
+
+    updateInProgress = false;
     setStatus(
       {
-        state: 'restarting',
-        currentCommit: newHead?.short || currentStatus.currentCommit,
-        latestCommit: newHead?.short || currentStatus.latestCommit,
-        updateAvailable: false,
-        authRequired: false,
-        checkedAt: new Date().toISOString(),
-        detail: 'Update complete! Restarting server now...',
+        state: 'error',
+        detail:
+          'No prebuilt OS installer (.exe / .dmg / .deb / .AppImage) is attached to a GitHub Release yet. Run the GitHub Actions Desktop Installers workflow or push a v* tag.',
       },
       onChange,
       provider
     );
-
-    // Allow WebSocket broadcast & HTTP response to flush before freeing port 3000
-    await new Promise((r) => setTimeout(r, 450));
-    await prepareForRestart();
-
-    const tsxCli = path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs');
-    const serverEntry = path.resolve(process.cwd(), 'server.ts');
-    const args = fs.existsSync(tsxCli) ? [tsxCli, serverEntry] : [serverEntry];
-
-    let stdioOption: StdioOptions = 'ignore';
-    try {
-      const logDir = path.resolve(process.cwd(), 'data');
-      fs.mkdirSync(logDir, { recursive: true });
-      const logFd = fs.openSync(path.resolve(logDir, 'server.log'), 'a');
-      stdioOption = ['ignore', logFd, logFd];
-    } catch {
-      stdioOption = 'ignore';
-    }
-
-    const child = spawn(process.execPath, args, {
-      cwd: process.cwd(),
-      env: { ...process.env },
-      detached: true,
-      stdio: stdioOption,
-    });
-    child.unref();
-
-    setTimeout(() => {
-      process.exit(0);
-    }, 150);
   } catch (err) {
     updateInProgress = false;
-    const rawMessage =
-      err instanceof Error ? err.message : 'GitHub update failed.';
+    const rawMessage = err instanceof Error ? err.message : 'GitHub update failed.';
     const message = sanitizeSecretText(rawMessage, tokenInfo.token);
     const needsAuth = isGitAuthFailure(message);
     setStatus(
@@ -494,4 +1302,198 @@ export async function applyGitHubUpdate(
     );
     throw new Error(message);
   }
+}
+
+export interface RemoteApkResolution {
+  info: MobileApkUpdateInfo;
+  downloadUrl: string | null;
+  isArtifactZip: boolean;
+}
+
+export async function resolveMobileApkUpdate(
+  currentClientVersion: string | undefined,
+  provider?: TokenProvider,
+  localApkInfo?: { exists: boolean; sizeBytes: number; filename: string }
+): Promise<RemoteApkResolution> {
+  const tokenInfo = resolveTokenInfo(provider);
+  const checkedAt = new Date().toISOString();
+  const cleanClientVer = currentClientVersion?.trim().replace(/^v/i, '') || null;
+
+  const [relResult, headOutcome] = await Promise.all([
+    fetchLatestGitHubRelease(tokenInfo.token),
+    fetchRemoteHeadInfo(tokenInfo.token),
+  ]);
+
+  const latestCommit = headOutcome.kind === 'ok' ? headOutcome.short : null;
+
+  // 1. Prefer an .apk asset from the latest GitHub Release
+  const release = relResult.release;
+  const releaseApk = release?.assets?.find((a) =>
+    a.name.toLowerCase().endsWith('.apk')
+  );
+  if (release && releaseApk) {
+    const tag = release.tag_name?.trim() || null;
+    const latestVer = tag ? tag.replace(/^v/i, '') : null;
+    const isNewer =
+      Boolean(cleanClientVer && latestVer && compareSemver(cleanClientVer, latestVer) > 0) ||
+      (!cleanClientVer && Boolean(latestVer));
+
+    return {
+      downloadUrl: releaseApk.url,
+      isArtifactZip: false,
+      info: {
+        currentVersion: cleanClientVer,
+        latestVersion: latestVer,
+        latestTag: tag,
+        latestCommit,
+        updateAvailable: isNewer,
+        apkAvailable: true,
+        source: 'github-release',
+        apkFilename: releaseApk.name,
+        apkSizeBytes: releaseApk.size,
+        releaseNotes: release.body?.trim() || release.name || null,
+        checkedAt,
+        tokenConfigured: tokenInfo.source !== 'none',
+        authRequired: false,
+        detail: isNewer
+          ? `APK ${tag} (${(releaseApk.size / (1024 * 1024)).toFixed(1)} MB) is ready on GitHub Releases.`
+          : `Android app is up to date (${tag || latestCommit || 'latest'}).`,
+      },
+    };
+  }
+
+  // 2. Fallback to latest GitHub Actions APK artifact if host has a PAT
+  if (tokenInfo.token) {
+    try {
+      const artRes = await fetch(`${GITHUB_API_BASE}/actions/artifacts?per_page=10`, {
+        headers: buildGitHubHeaders(tokenInfo.token),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (artRes.ok) {
+        const data = (await artRes.json()) as { artifacts?: GitHubArtifactItem[] };
+        const matched = (data.artifacts || []).find(
+          (a) =>
+            !a.expired &&
+            a.name.toLowerCase().includes('apk')
+        );
+        if (matched) {
+          const artSha = matched.workflow_run?.head_sha?.slice(0, 7) || latestCommit;
+          return {
+            downloadUrl: matched.archive_download_url,
+            isArtifactZip: true,
+            info: {
+              currentVersion: cleanClientVer,
+              latestVersion: null,
+              latestTag: artSha ? `build-${artSha}` : 'ci-latest',
+              latestCommit: artSha,
+              updateAvailable: true,
+              apkAvailable: true,
+              source: 'github-actions',
+              apkFilename: 'DragonGroup-LocalBridge-LAN.apk',
+              apkSizeBytes: matched.size_in_bytes,
+              releaseNotes: matched.created_at
+                ? `Built by GitHub Actions on ${matched.created_at}`
+                : 'Latest GitHub Actions APK build.',
+              checkedAt,
+              tokenConfigured: true,
+              authRequired: false,
+              detail: `Latest APK build (${artSha || 'CI'}) ready from GitHub Actions.`,
+            },
+          };
+        }
+      }
+    } catch {
+      // ignore artifact check failure
+    }
+  }
+
+  // 3. Fallback to prebuilt APK sitting on the host machine
+  if (localApkInfo?.exists) {
+    return {
+      downloadUrl: null,
+      isArtifactZip: false,
+      info: {
+        currentVersion: cleanClientVer,
+        latestVersion: getCurrentAppVersion(),
+        latestTag: `host-v${getCurrentAppVersion()}`,
+        latestCommit,
+        updateAvailable: cleanClientVer
+          ? compareSemver(cleanClientVer, getCurrentAppVersion()) > 0
+          : false,
+        apkAvailable: true,
+        source: 'local-host',
+        apkFilename: localApkInfo.filename,
+        apkSizeBytes: localApkInfo.sizeBytes,
+        releaseNotes: 'APK available directly from Main Host.',
+        checkedAt,
+        tokenConfigured: tokenInfo.source !== 'none',
+        authRequired: false,
+        detail: 'Prebuilt APK ready on Main Host.',
+      },
+    };
+  }
+
+  const authRequired = relResult.authRequired || headOutcome.kind === 'auth-required';
+  return {
+    downloadUrl: null,
+    isArtifactZip: false,
+    info: {
+      currentVersion: cleanClientVer,
+      latestVersion: release?.tag_name?.replace(/^v/i, '') || null,
+      latestTag: release?.tag_name || null,
+      latestCommit,
+      updateAvailable: false,
+      apkAvailable: false,
+      source: 'none',
+      apkFilename: 'DragonGroup-LocalBridge-LAN.apk',
+      apkSizeBytes: 0,
+      releaseNotes: null,
+      checkedAt,
+      tokenConfigured: tokenInfo.source !== 'none',
+      authRequired,
+      detail: authRequired
+        ? 'Host needs a GitHub Personal Access Token (in Setup & Docs) to check private repo APKs.'
+        : 'No compiled APK found in GitHub Releases, Actions artifacts, or on the Main Host yet.',
+    },
+  };
+}
+
+export async function fetchRemoteMobileApkFile(
+  provider?: TokenProvider
+): Promise<{ filePath: string; filename: string; sizeBytes: number }> {
+  const resolved = await resolveMobileApkUpdate(undefined, provider);
+  if (!resolved.downloadUrl) {
+    throw new Error(resolved.info.detail || 'No remote APK available on GitHub.');
+  }
+
+  const tokenInfo = resolveTokenInfo(provider);
+  const accept = resolved.isArtifactZip
+    ? 'application/vnd.github+json'
+    : 'application/octet-stream';
+
+  const rawBytes = await downloadGitHubBinary(
+    resolved.downloadUrl,
+    tokenInfo.token,
+    accept
+  );
+
+  let apkBytes = rawBytes;
+  let filename = resolved.info.apkFilename || 'DragonGroup-LocalBridge-LAN.apk';
+
+  if (resolved.isArtifactZip) {
+    const extracted = extractFirstMatchingZipEntry(rawBytes, '.apk');
+    if (!extracted) {
+      throw new Error('GitHub Actions artifact ZIP did not contain an .apk file.');
+    }
+    apkBytes = extracted.data;
+    filename = extracted.name;
+  }
+
+  const stagedPath = resolveUpdateStagingPath(`mobile-${filename}`);
+  fs.writeFileSync(stagedPath, apkBytes);
+  return {
+    filePath: stagedPath,
+    filename,
+    sizeBytes: apkBytes.length,
+  };
 }

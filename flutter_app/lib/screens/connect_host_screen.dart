@@ -4,6 +4,7 @@ import '../constants/branding.dart';
 import '../models/workspace_models.dart';
 import '../state/lan_client_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/apk_update_sheet.dart';
 import 'qr_scanner_screen.dart';
 
 class ConnectHostScreen extends StatefulWidget {
@@ -187,6 +188,17 @@ class _ConnectHostScreenState extends State<ConnectHostScreen> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: connecting
+                    ? null
+                    : () => showApkUpdateSheet(context, ctrl),
+                icon: const Icon(Icons.system_update_outlined, size: 18),
+                label: const Text('Check App Updates (GitHub · v$kAppVersion)'),
+              ),
             ),
 
             if (ctrl.scanningLan) ...[

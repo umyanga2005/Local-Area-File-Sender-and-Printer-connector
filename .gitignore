@@ -9,3 +9,8 @@ coverage/
 data/
 dev-dist/
 package-lock.json
+desktop/node_modules/
+desktop/app-bundle/
+desktop/build-resources/
+desktop/release/
+

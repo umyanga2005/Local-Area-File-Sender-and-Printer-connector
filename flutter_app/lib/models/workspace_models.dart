@@ -401,3 +401,62 @@ class WorkspaceSnapshot {
     );
   }
 }
+
+class MobileApkUpdateInfo {
+  const MobileApkUpdateInfo({
+    required this.currentVersion,
+    required this.latestVersion,
+    required this.latestTag,
+    required this.latestCommit,
+    required this.updateAvailable,
+    required this.apkAvailable,
+    required this.source,
+    required this.apkFilename,
+    required this.apkSizeBytes,
+    required this.releaseNotes,
+    required this.checkedAt,
+    required this.tokenConfigured,
+    required this.authRequired,
+    required this.detail,
+    this.directDownloadUrl,
+    this.useDirectGitHub = false,
+  });
+
+  final String? currentVersion;
+  final String? latestVersion;
+  final String? latestTag;
+  final String? latestCommit;
+  final bool updateAvailable;
+  final bool apkAvailable;
+  final String source;
+  final String apkFilename;
+  final int apkSizeBytes;
+  final String? releaseNotes;
+  final String? checkedAt;
+  final bool tokenConfigured;
+  final bool authRequired;
+  final String detail;
+  final String? directDownloadUrl;
+  final bool useDirectGitHub;
+
+  factory MobileApkUpdateInfo.fromJson(Map<String, dynamic> json) {
+    return MobileApkUpdateInfo(
+      currentVersion: json['currentVersion'] as String?,
+      latestVersion: json['latestVersion'] as String?,
+      latestTag: json['latestTag'] as String?,
+      latestCommit: json['latestCommit'] as String?,
+      updateAvailable: json['updateAvailable'] == true,
+      apkAvailable: json['apkAvailable'] == true,
+      source: (json['source'] as String?) ?? 'none',
+      apkFilename:
+          (json['apkFilename'] as String?) ?? 'DragonGroup-LocalBridge-LAN.apk',
+      apkSizeBytes: (json['apkSizeBytes'] as num?)?.toInt() ?? 0,
+      releaseNotes: json['releaseNotes'] as String?,
+      checkedAt: json['checkedAt'] as String?,
+      tokenConfigured: json['tokenConfigured'] == true,
+      authRequired: json['authRequired'] == true,
+      detail: (json['detail'] as String?) ?? '',
+    );
+  }
+}
+

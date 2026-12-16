@@ -1,0 +1,87 @@
+{
+  "name": "dragongroup-localbridge-lan",
+  "version": "1.2.0",
+  "description": "DragonGroup LocalBridge LAN — Self-Hosted Local File Sharing & Network/System Printer Hub",
+  "author": "PPGIAU Karunarathna",
+  "license": "MIT",
+  "main": "main.cjs",
+  "scripts": {
+    "prepare:bundle": "node scripts/prepare-bundle.mjs",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux deb AppImage",
+    "dist:mac": "electron-builder --mac dmg",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.dragongroup.localbridge",
+    "productName": "DragonGroup LocalBridge LAN",
+    "copyright": "Copyright © PPGIAU Karunarathna",
+    "directories": {
+      "output": "release",
+      "buildResources": "build-resources"
+    },
+    "files": [
+      "main.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "app-bundle",
+        "to": "app-bundle"
+      }
+    ],
+    "linux": {
+      "target": [
+        "deb",
+        "AppImage"
+      ],
+      "category": "Network",
+      "icon": "build-resources/icon.png",
+      "maintainer": "PPGIAU Karunarathna",
+      "synopsis": "Local Area File Sharing and System/Network Printer Hub",
+      "artifactName": "DragonGroup-LocalBridge-LAN-${version}-linux-${arch}.${ext}"
+    },
+    "deb": {
+      "packageName": "dragongroup-localbridge-lan",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "cups-client"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.utilities",
+      "icon": "build-resources/icon.png",
+      "artifactName": "DragonGroup-LocalBridge-LAN-${version}-mac-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build-resources/icon.ico",
+      "artifactName": "DragonGroup-LocalBridge-LAN-${version}-win-${arch}-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "DragonGroup LocalBridge LAN",
+      "uninstallDisplayName": "DragonGroup LocalBridge LAN"
+    }
+  }
+}

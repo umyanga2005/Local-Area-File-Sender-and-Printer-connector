@@ -33,16 +33,20 @@ export interface PersistedState {
   security: PersistedSecurityConfig;
 }
 
-const DATA_ROOT = path.resolve(process.cwd(), 'data');
+export const DATA_ROOT = process.env.LOCALBRIDGE_DATA_DIR?.trim()
+  ? path.resolve(process.env.LOCALBRIDGE_DATA_DIR.trim())
+  : path.resolve(process.cwd(), 'data');
 export const VAULT_DIR = path.resolve(DATA_ROOT, 'vault');
 export const STAGING_DIR = path.resolve(DATA_ROOT, 'staging');
 export const SPOOL_DIR = path.resolve(DATA_ROOT, 'spool');
+export const UPDATES_DIR = path.resolve(DATA_ROOT, 'updates');
 const STATE_FILE = path.resolve(DATA_ROOT, 'state.json');
 
 function ensureStorageDirs(): void {
   fs.mkdirSync(VAULT_DIR, { recursive: true });
   fs.mkdirSync(STAGING_DIR, { recursive: true });
   fs.mkdirSync(SPOOL_DIR, { recursive: true });
+  fs.mkdirSync(UPDATES_DIR, { recursive: true });
 }
 
 export function resolveVaultPath(storedName: string): string {
@@ -68,6 +72,16 @@ export function resolveSpoolPath(spoolName: string): string {
   const resolved = path.resolve(SPOOL_DIR, safeBase);
   if (!resolved.startsWith(SPOOL_DIR + path.sep)) {
     throw new Error('Invalid file path outside spool directory.');
+  }
+  return resolved;
+}
+
+export function resolveUpdateStagingPath(fileName: string): string {
+  ensureStorageDirs();
+  const safeBase = path.basename(fileName);
+  const resolved = path.resolve(UPDATES_DIR, safeBase);
+  if (!resolved.startsWith(UPDATES_DIR + path.sep)) {
+    throw new Error('Invalid file path outside updates directory.');
   }
   return resolved;
 }

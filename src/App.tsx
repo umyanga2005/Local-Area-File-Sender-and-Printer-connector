@@ -77,6 +77,8 @@ export default function App() {
     downloadInstaller,
     downloadUserGuide,
     fetchMobileAppStatus,
+    checkMobileApkUpdates,
+    downloadRemoteApk,
     downloadAndroidBundle,
     downloadAndroidApk,
     updatePinConfig,
@@ -235,6 +237,7 @@ export default function App() {
   const isUpdatingNow =
     isHostClient &&
     (updateStatus?.state === 'pulling' ||
+      updateStatus?.state === 'downloading' ||
       updateStatus?.state === 'installing' ||
       updateStatus?.state === 'building' ||
       updateStatus?.state === 'restarting');
@@ -242,7 +245,7 @@ export default function App() {
   const showUpdateNotification =
     isHostClient &&
     Boolean(updateStatus?.updateAvailable) &&
-    dismissedUpdateCommit !== updateStatus?.latestCommit &&
+    dismissedUpdateCommit !== (updateStatus?.releaseTag || updateStatus?.latestCommit) &&
     !isUpdatingNow;
 
   const triggerUpdateNow = async () => {
@@ -529,19 +532,36 @@ export default function App() {
           {isUpdatingNow && updateStatus && (
             <div
               role="status"
-              className="px-4 py-3.5 bg-[#0D182E] border border-blue-500/60 rounded-xl flex items-center justify-between gap-4 text-sm text-slate-100"
+              className="px-4 py-3.5 bg-[#0D182E] border border-blue-500/60 rounded-xl space-y-2 text-sm text-slate-100"
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <RefreshCw className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
-                <div className="min-w-0">
-                  <div className="font-semibold text-slate-50">
-                    Updating {SYSTEM_BRAND_NAME} from GitHub
-                  </div>
-                  <div className="text-xs text-slate-300 truncate">
-                    {updateStatus.detail}
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <RefreshCw className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-50">
+                      Updating {SYSTEM_BRAND_NAME} from GitHub
+                    </div>
+                    <div className="text-xs text-slate-300 truncate">
+                      {updateStatus.detail}
+                    </div>
                   </div>
                 </div>
+                {typeof updateStatus.downloadProgress === 'number' &&
+                  updateStatus.state === 'downloading' && (
+                    <span className="text-xs font-mono tabular-nums text-blue-300 shrink-0">
+                      {updateStatus.downloadProgress}%
+                    </span>
+                  )}
               </div>
+              {typeof updateStatus.downloadProgress === 'number' &&
+                updateStatus.state === 'downloading' && (
+                  <div className="w-full h-1.5 bg-[#060B18] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-blue-500 transition-all duration-150"
+                      style={{ width: `${Math.min(100, Math.max(0, updateStatus.downloadProgress))}%` }}
+                    />
+                  </div>
+                )}
             </div>
           )}
 
@@ -555,9 +575,14 @@ export default function App() {
                 <div className="min-w-0">
                   <div className="font-semibold text-slate-50 flex flex-wrap items-center gap-2">
                     <span>App Update Available from GitHub</span>
-                    {updateStatus.latestCommit && (
+                    {(updateStatus.releaseTag || updateStatus.latestCommit) && (
                       <span className="text-xs font-mono tabular-nums text-blue-300">
-                        commit {updateStatus.latestCommit}
+                        {updateStatus.releaseTag || `commit ${updateStatus.latestCommit}`}
+                      </span>
+                    )}
+                    {updateStatus.installerAssetName && (
+                      <span className="text-xs font-mono text-slate-400">
+                        · {updateStatus.installerAssetName}
                       </span>
                     )}
                   </div>
@@ -568,14 +593,20 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {updateStatus.canAutoUpdate ? (
+                {updateStatus.canAutoUpdate ||
+                updateStatus.installMode === 'packaged' ||
+                updateStatus.installMode === 'archive' ? (
                   <button
                     type="button"
                     onClick={() => void triggerUpdateNow()}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Update &amp; Restart</span>
+                    <span>
+                      {updateStatus.installMode === 'packaged'
+                        ? 'Update & Install'
+                        : 'Update & Restart'}
+                    </span>
                   </button>
                 ) : (
                   <button
@@ -589,7 +620,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    setDismissedUpdateCommit(updateStatus.latestCommit || 'dismissed')
+                    setDismissedUpdateCommit(
+                      updateStatus.releaseTag || updateStatus.latestCommit || 'dismissed'
+                    )
                   }
                   className="px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap"
                 >
@@ -727,7 +760,8 @@ export default function App() {
               onSaveGitHubToken={saveGitHubToken}
               onApplyUpdate={applyUpdate}
               onDownloadInstaller={downloadInstaller}
-              onDownloadUserGuide={downloadUserGuide}
+              onDownloadUserGuide={() => downloadUserGuide('guide')}
+              onDownloadUserManual={() => downloadUserGuide('manual')}
               onOpenAndroidModal={() => setAndroidModalOpen(true)}
             />
           )}
@@ -808,6 +842,8 @@ export default function App() {
         open={androidModalOpen}
         onClose={() => setAndroidModalOpen(false)}
         fetchMobileAppStatus={fetchMobileAppStatus}
+        onCheckMobileApkUpdates={checkMobileApkUpdates}
+        onDownloadRemoteApk={downloadRemoteApk}
         onDownloadBundle={downloadAndroidBundle}
         onDownloadApk={downloadAndroidApk}
       />

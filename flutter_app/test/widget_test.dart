@@ -1,4 +1,5 @@
 import 'package:dragongroup_localbridge_mobile/constants/branding.dart';
+import 'package:dragongroup_localbridge_mobile/services/apk_update_service.dart';
 import 'package:dragongroup_localbridge_mobile/services/lan_discovery_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -38,5 +39,12 @@ void main() {
   test('immutable system branding and owner constants', () {
     expect(kSystemBrandName, 'DragonGroup LocalBridge LAN');
     expect(kSystemOwner, 'PPGIAU Karunarathna');
+    expect(kAppVersion, '1.2.0');
+  });
+
+  test('ApkUpdateService.compareSemver detects newer tags', () {
+    expect(ApkUpdateService.compareSemver('1.2.0', 'v1.2.1'), 1);
+    expect(ApkUpdateService.compareSemver('1.2.0', 'v1.2.0'), 0);
+    expect(ApkUpdateService.compareSemver('1.2.0', '1.1.9'), -1);
   });
 }

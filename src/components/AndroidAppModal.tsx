@@ -3,17 +3,21 @@ import {
   CheckCircle2,
   Download,
   FileArchive,
+  GitBranch,
+  RefreshCw,
   Terminal,
   X,
 } from 'lucide-react';
 import { SYSTEM_BRAND_NAME, SYSTEM_OWNER } from '../constants/branding.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
-import type { MobileAppStatus } from '../types.ts';
+import type { MobileApkUpdateInfo, MobileAppStatus } from '../types.ts';
 
 interface AndroidAppModalProps {
   open: boolean;
   onClose: () => void;
   fetchMobileAppStatus: () => Promise<MobileAppStatus>;
+  onCheckMobileApkUpdates: (currentVersion?: string) => Promise<MobileApkUpdateInfo>;
+  onDownloadRemoteApk: () => Promise<void>;
   onDownloadBundle: () => Promise<void>;
   onDownloadApk: () => Promise<void>;
 }
@@ -22,11 +26,16 @@ export function AndroidAppModal({
   open,
   onClose,
   fetchMobileAppStatus,
+  onCheckMobileApkUpdates,
+  onDownloadRemoteApk,
   onDownloadBundle,
   onDownloadApk,
 }: AndroidAppModalProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [status, setStatus] = useState<MobileAppStatus | null>(null);
+  const [remoteInfo, setRemoteInfo] = useState<MobileApkUpdateInfo | null>(null);
+  const [checkingRemote, setCheckingRemote] = useState(false);
+  const [downloadingRemote, setDownloadingRemote] = useState(false);
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +74,31 @@ export function AndroidAppModal({
       setError(err instanceof Error ? err.message : 'Failed to download APK.');
     } finally {
       setDownloadingApk(false);
+    }
+  };
+
+  const handleCheckRemoteApk = async () => {
+    setError(null);
+    setCheckingRemote(true);
+    try {
+      const info = await onCheckMobileApkUpdates(status?.appVersion);
+      setRemoteInfo(info);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check GitHub for APK.');
+    } finally {
+      setCheckingRemote(false);
+    }
+  };
+
+  const handleDownloadRemoteApk = async () => {
+    setError(null);
+    setDownloadingRemote(true);
+    try {
+      await onDownloadRemoteApk();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download remote APK.');
+    } finally {
+      setDownloadingRemote(false);
     }
   };
 
@@ -177,15 +211,16 @@ export function AndroidAppModal({
             )}
           </div>
 
-          {/* Option 2: Compiled APK or Native Flutter Android App Project Download */}
+          {/* Option 2: Compiled APK, Private GitHub Relay, or Flutter Android Source Bundle */}
           <div className="bg-[#081020] border border-[#1E3054] rounded-xl p-4 space-y-3">
             <div>
               <h3 className="text-sm font-semibold text-slate-100">
-                Option 2 · Native Flutter Android App (.APK &amp; Source Bundle)
+                Option 2 · Native Flutter Android App (.APK &amp; GitHub Updates)
               </h3>
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 Includes Wi-Fi LAN auto-discovery, QR code scanner, resumable chunked uploads,
-                zero-copy host folder browser, and LAN printing.
+                zero-copy host folder browser, LAN printing, and in-app APK updates from your
+                private GitHub repository.
               </p>
             </div>
 
@@ -208,15 +243,64 @@ export function AndroidAppModal({
                 <Terminal className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <span>
                   Compiled <code className="font-mono">.apk</code> is built outside the browser host:
-                  download the ZIP below and run{' '}
+                  fetch from GitHub Releases/Actions below, or download the ZIP and run{' '}
                   <code className="font-mono text-amber-100">build-android-apk.bat</code> (Windows)
                   or <code className="font-mono text-amber-100">./build-android-apk.sh</code>{' '}
-                  (Linux/macOS), or run the included GitHub Actions APK workflow. Once built on this
-                  host PC, this button turns into a direct <code className="font-mono">.apk</code>{' '}
-                  download for every phone on your Wi-Fi.
+                  (Linux/macOS).
                 </span>
               </div>
             )}
+
+            <div className="border border-[#1E3054] bg-[#0D182E] rounded-lg p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <GitBranch className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                  <span className="text-xs font-medium text-slate-200 truncate">
+                    Private GitHub APK Relay
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={checkingRemote}
+                  onClick={() => void handleCheckRemoteApk()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingRemote ? 'animate-spin' : ''}`} />
+                  <span>{checkingRemote ? 'Checking...' : 'Check GitHub APK'}</span>
+                </button>
+              </div>
+
+              {remoteInfo && (
+                <div className="text-xs space-y-2">
+                  <div
+                    className={
+                      remoteInfo.authRequired
+                        ? 'text-amber-300'
+                        : remoteInfo.apkAvailable
+                          ? 'text-slate-200'
+                          : 'text-slate-400'
+                    }
+                  >
+                    {remoteInfo.detail}
+                  </div>
+                  {remoteInfo.apkAvailable && (
+                    <button
+                      type="button"
+                      disabled={downloadingRemote}
+                      onClick={() => void handleDownloadRemoteApk()}
+                      className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {downloadingRemote
+                          ? 'Fetching APK from GitHub...'
+                          : `Download ${remoteInfo.apkFilename} (${remoteInfo.latestTag || remoteInfo.source})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"

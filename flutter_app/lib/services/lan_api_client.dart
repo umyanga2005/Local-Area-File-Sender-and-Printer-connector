@@ -398,4 +398,57 @@ class LanApiClient {
       (json['job'] as Map<String, dynamic>?) ?? const {},
     );
   }
+
+  Future<MobileApkUpdateInfo> checkMobileApkUpdate(String currentVersion) async {
+    final uri = Uri.parse('$baseUrl/api/mobile-app/update-check')
+        .replace(queryParameters: {'currentVersion': currentVersion});
+    final res = await http
+        .get(uri, headers: _authHeaders())
+        .timeout(const Duration(seconds: 15));
+    final json = await _readJsonResponse(res);
+    return MobileApkUpdateInfo.fromJson(json);
+  }
+
+  Future<File> downloadHostRelayedApk({
+    String fileName = 'DragonGroup-LocalBridge-LAN-update.apk',
+    void Function(int received, int total)? onProgress,
+  }) async {
+    final tempDir = await getTemporaryDirectory();
+    final safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final outFile = File('${tempDir.path}/$safeName');
+    final uri = Uri.parse('$baseUrl/api/mobile-app/remote-apk');
+
+    final client = HttpClient();
+    try {
+      final request = await client.getUrl(uri);
+      if (_sessionToken != null && _sessionToken!.isNotEmpty) {
+        request.headers.set('Authorization', 'Bearer $_sessionToken');
+      }
+      final response = await request.close().timeout(const Duration(minutes: 3));
+      if (response.statusCode == 401) {
+        onUnauthorized?.call();
+        throw ApiException('LAN access PIN required.', statusCode: 401);
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('APK download failed (HTTP ${response.statusCode}).');
+      }
+
+      final total = response.contentLength;
+      var received = 0;
+      final sink = outFile.openWrite();
+      try {
+        await for (final chunk in response) {
+          sink.add(chunk);
+          received += chunk.length;
+          onProgress?.call(received, total);
+        }
+      } finally {
+        await sink.close();
+      }
+      return outFile;
+    } finally {
+      client.close(force: true);
+    }
+  }
 }
+
