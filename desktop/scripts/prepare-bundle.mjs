@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,24 +83,20 @@ fs.mkdirSync(appBundleDir, { recursive: true });
 fs.mkdirSync(buildResourcesDir, { recursive: true });
 
 console.log('3. Bundling server.ts -> app-bundle/server.mjs...');
-const esbuildBin = path.join(repoRoot, 'node_modules', 'esbuild', 'bin', 'esbuild');
-if (!fs.existsSync(esbuildBin)) {
-  throw new Error('esbuild binary missing in root node_modules. Run npm install in repo root first.');
+const esbuildEntry = path.join(repoRoot, 'node_modules', 'esbuild', 'lib', 'main.js');
+if (!fs.existsSync(esbuildEntry)) {
+  throw new Error('esbuild missing in root node_modules. Run npm install in repo root first.');
 }
-execFileSync(
-  process.execPath,
-  [
-    esbuildBin,
-    path.join(repoRoot, 'server.ts'),
-    '--bundle',
-    '--platform=node',
-    '--target=node20',
-    '--format=esm',
-    '--packages=external',
-    `--outfile=${path.join(appBundleDir, 'server.mjs')}`,
-  ],
-  { cwd: repoRoot, stdio: 'inherit' }
-);
+const esbuild = await import(pathToFileURL(esbuildEntry).href);
+await esbuild.build({
+  entryPoints: [path.join(repoRoot, 'server.ts')],
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'esm',
+  packages: 'external',
+  outfile: path.join(appBundleDir, 'server.mjs'),
+});
 
 console.log('4. Copying web UI, installers, documentation, and Flutter bundle...');
 copyDirRecursive(path.join(repoRoot, 'dist'), path.join(appBundleDir, 'dist'));
