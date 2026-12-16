@@ -2,7 +2,8 @@
   "name": "dragongroup-localbridge-lan",
   "version": "1.2.0",
   "description": "DragonGroup LocalBridge LAN — Self-Hosted Local File Sharing & Network/System Printer Hub",
-  "author": "PPGIAU Karunarathna",
+  "author": "PPGIAU Karunarathna <isurukarunarathna2050@gmail.com>",
+  "homepage": "https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector",
   "license": "MIT",
   "main": "main.cjs",
   "scripts": {
@@ -41,7 +42,7 @@
       ],
       "category": "Network",
       "icon": "build-resources/icon.png",
-      "maintainer": "PPGIAU Karunarathna",
+      "maintainer": "PPGIAU Karunarathna <isurukarunarathna2050@gmail.com>",
       "synopsis": "Local Area File Sharing and System/Network Printer Hub",
       "artifactName": "DragonGroup-LocalBridge-LAN-${version}-linux-${arch}.${ext}"
     },
