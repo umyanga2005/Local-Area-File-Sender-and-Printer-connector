@@ -197,6 +197,26 @@ function allocateNextRawPort(): number {
   return candidate;
 }
 
+function findActivePrintBridgeSession(
+  hostMachineName?: string
+): WsSession | undefined {
+  const target = (hostMachineName || '').trim().toLowerCase();
+  const bridges: WsSession[] = [];
+  for (const s of sessions.values()) {
+    if (s.kind === 'print-bridge' && s.authenticated) {
+      bridges.push(s);
+    }
+  }
+  if (bridges.length === 0) return undefined;
+  if (target) {
+    const exact = bridges.find(
+      (b) => b.deviceName.trim().toLowerCase() === target
+    );
+    if (exact) return exact;
+  }
+  return undefined;
+}
+
 function buildAllPrintersRaw(): PrinterTarget[] {
   const remotePrinters: PrinterTarget[] = [];
   for (const s of sessions.values()) {
@@ -204,7 +224,54 @@ function buildAllPrintersRaw(): PrinterTarget[] {
       remotePrinters.push(...s.bridgedPrinters);
     }
   }
-  return [...cachedOsPrinters, ...remotePrinters, ...state.networkPrinters];
+
+  const seenKeys = new Set<string>();
+  const combined: PrinterTarget[] = [];
+
+  for (const p of [...cachedOsPrinters, ...remotePrinters]) {
+    const key = getStablePrinterKey(p).toLowerCase();
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      combined.push(p);
+    }
+  }
+
+  for (const p of state.networkPrinters) {
+    if (p.sourceType === 'remote-agent-driver') {
+      const matched = findActivePrintBridgeSession(p.hostMachineName);
+      const hydrated: PrinterTarget = {
+        ...p,
+        agentClientId: matched?.clientId,
+        status:
+          matched && matched.ws.readyState === WebSocket.OPEN
+            ? 'ready'
+            : 'offline',
+      };
+      const key = getStablePrinterKey(hydrated).toLowerCase();
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        combined.push(hydrated);
+      }
+      continue;
+    }
+
+    if (p.sourceType === 'host-os-driver') {
+      const hydrated: PrinterTarget = {
+        ...p,
+        status: osSpoolerAvailable ? 'ready' : 'offline',
+      };
+      const key = getStablePrinterKey(hydrated).toLowerCase();
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        combined.push(hydrated);
+      }
+      continue;
+    }
+
+    combined.push(p);
+  }
+
+  return combined;
 }
 
 function buildAllPrinters(): PrinterTarget[] {
@@ -354,6 +421,17 @@ async function refreshPrinters(): Promise<void> {
         printer.status = 'ready';
         return;
       }
+      if (printer.sourceType === 'host-os-driver') {
+        printer.status = osSpoolerAvailable ? 'ready' : 'offline';
+        return;
+      }
+      if (printer.sourceType === 'remote-agent-driver') {
+        const matched = findActivePrintBridgeSession(printer.hostMachineName);
+        printer.agentClientId = matched?.clientId;
+        printer.status =
+          matched && matched.ws.readyState === WebSocket.OPEN ? 'ready' : 'offline';
+        return;
+      }
       if (printer.ipAddress && printer.port) {
         const reachable = await probeTcpEndpoint(printer.ipAddress, printer.port);
         printer.status = reachable ? 'ready' : 'offline';
@@ -466,12 +544,12 @@ function enqueueAndDispatchPrintJob(input: DispatchJobInput): PrintJob {
       }
 
       if (printer.sourceType === 'remote-agent-driver') {
-        const agent = printer.agentClientId
-          ? sessions.get(printer.agentClientId)
-          : undefined;
+        const agent =
+          (printer.agentClientId ? sessions.get(printer.agentClientId) : undefined) ||
+          findActivePrintBridgeSession(printer.hostMachineName);
         if (!agent || agent.ws.readyState !== WebSocket.OPEN) {
           job.status = 'failed';
-          job.statusDetail = 'Remote workstation Print Bridge is offline.';
+          job.statusDetail = `Workstation Print Bridge "${printer.hostMachineName}" is offline. Start localbridge-print-agent.mjs on that PC.`;
           updateAndBroadcastJob(job);
           cleanupTemp();
           return;
@@ -1205,8 +1283,73 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (sourceType === 'host-os-driver') {
+      const osDriverName =
+        (typeof req.body?.osDriverName === 'string' && req.body.osDriverName.trim()) ||
+        name;
+      const printer: PrinterTarget = {
+        id: `manual-os:${crypto.randomUUID()}`,
+        name,
+        sourceType: 'host-os-driver',
+        hostMachineName: HOST_HOSTNAME,
+        osDriverName: osDriverName.slice(0, 120),
+        driverDetail: `Manual Host Driver · ${osDriverName.slice(0, 120)}`,
+        status: osSpoolerAvailable ? 'ready' : 'offline',
+        capabilities: {
+          duplex: Boolean(req.body?.duplex ?? true),
+          color: Boolean(req.body?.color ?? true),
+          maxCopies: 99,
+        },
+      };
+      state.networkPrinters.push(printer);
+      saveState(state);
+      const printers = buildAllPrinters();
+      broadcast({ type: 'printers:updated', printers });
+      res.status(201).json({ printer, printers });
+      return;
+    }
+
+    if (sourceType === 'remote-agent-driver') {
+      const osDriverName =
+        (typeof req.body?.osDriverName === 'string' && req.body.osDriverName.trim()) ||
+        name;
+      const targetHost =
+        typeof req.body?.hostMachineName === 'string' && req.body.hostMachineName.trim()
+          ? req.body.hostMachineName.trim().slice(0, 80)
+          : '';
+      if (!targetHost) {
+        res.status(400).json({
+          error: 'Specify the Windows/workstation PC name running the Print Bridge agent.',
+        });
+        return;
+      }
+      const matched = findActivePrintBridgeSession(targetHost);
+      const printer: PrinterTarget = {
+        id: `manual-agent:${crypto.randomUUID()}`,
+        name,
+        sourceType: 'remote-agent-driver',
+        hostMachineName: targetHost,
+        osDriverName: osDriverName.slice(0, 120),
+        agentClientId: matched?.clientId,
+        driverDetail: `Manual Driver (${targetHost}) · ${osDriverName.slice(0, 120)}`,
+        status:
+          matched && matched.ws.readyState === WebSocket.OPEN ? 'ready' : 'offline',
+        capabilities: {
+          duplex: Boolean(req.body?.duplex ?? true),
+          color: Boolean(req.body?.color ?? true),
+          maxCopies: 99,
+        },
+      };
+      state.networkPrinters.push(printer);
+      saveState(state);
+      const printers = buildAllPrinters();
+      broadcast({ type: 'printers:updated', printers });
+      res.status(201).json({ printer, printers });
+      return;
+    }
+
     if (sourceType !== 'network-raw-9100' && sourceType !== 'network-ipp') {
-      res.status(400).json({ error: 'Unsupported network printer type.' });
+      res.status(400).json({ error: 'Unsupported printer connection type.' });
       return;
     }
 

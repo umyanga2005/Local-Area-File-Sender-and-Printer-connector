@@ -15,6 +15,8 @@ import type { NetworkInterfaceInfo, PrinterTarget } from '../types.ts';
 interface SystemPrinterSetupModalProps {
   printer: PrinterTarget | null;
   networkInterfaces: NetworkInterfaceInfo[];
+  hostPlatform?: string;
+  osSpoolerAvailable?: boolean;
   onClose: () => void;
   onConfigureGateway: (
     printerId: string,
@@ -31,14 +33,26 @@ interface SystemPrinterSetupModalProps {
   ) => Promise<void>;
 }
 
+function detectClientOs(): 'windows' | 'macos' | 'linux' {
+  if (typeof navigator === 'undefined') return 'windows';
+  const ua = `${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
+  if (ua.includes('mac')) return 'macos';
+  if (ua.includes('linux')) return 'linux';
+  return 'windows';
+}
+
 export function SystemPrinterSetupModal({
   printer,
   networkInterfaces,
+  hostPlatform,
+  osSpoolerAvailable,
   onClose,
   onConfigureGateway,
   onDownloadSetupScript,
 }: SystemPrinterSetupModalProps) {
-  const [selectedOs, setSelectedOs] = useState<'windows' | 'macos' | 'linux'>('windows');
+  const [selectedOs, setSelectedOs] = useState<'windows' | 'macos' | 'linux'>(() =>
+    detectClientOs()
+  );
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [rawPortInput, setRawPortInput] = useState('');
@@ -47,6 +61,7 @@ export function SystemPrinterSetupModal({
   useEffect(() => {
     if (!printer) return;
     setError(null);
+    setSelectedOs(detectClientOs());
     setRawPortInput(
       printer.gateway?.rawPort ? String(printer.gateway.rawPort) : '9101'
     );
@@ -267,8 +282,11 @@ export function SystemPrinterSetupModal({
                 {selectedOs === 'linux' && (
                   <>
                     Downloads a <code className="font-mono text-slate-100">.sh</code> script that
-                    registers this IPP Everywhere printer in CUPS for Acrobat, LibreOffice, and
-                    browsers.
+                    starts <code className="font-mono text-slate-200">cups</code> with{' '}
+                    <code className="font-mono text-slate-200">sudo</code> if stopped and registers{' '}
+                    <span className="font-mono text-slate-200">ipp://</span> (with automatic{' '}
+                    <span className="font-mono text-slate-200">socket://</span> fallback if Raw 9100
+                    is enabled).
                   </>
                 )}
               </div>
@@ -290,6 +308,33 @@ export function SystemPrinterSetupModal({
                 </span>
               </button>
             </div>
+
+            {selectedOs === 'linux' && hostPlatform === 'linux' && osSpoolerAvailable === false && (
+              <div className="bg-amber-950/35 border border-amber-800/60 rounded-lg px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="text-xs text-amber-200 leading-relaxed">
+                  <strong className="font-semibold">Linux CUPS daemon is currently stopped or missing:</strong>{' '}
+                  the script will attempt to start it, or run{' '}
+                  <code className="font-mono text-amber-100">sudo apt install -y cups &amp;&amp; sudo systemctl enable --now cups</code>.
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyText(
+                      'cups-fix',
+                      'sudo apt install -y cups && sudo systemctl enable --now cups'
+                    )
+                  }
+                  className="self-end sm:self-auto min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-amber-100 bg-amber-900/50 border border-amber-700/70 hover:bg-amber-900/80 rounded-md whitespace-nowrap shrink-0"
+                >
+                  {copiedKey === 'cups-fix' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedKey === 'cups-fix' ? 'Copied' : 'Copy Fix'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 3. Android / Mobile System Print Hint */}

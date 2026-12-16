@@ -14,7 +14,12 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { NetworkInterfaceInfo, PrintJob, PrinterTarget } from '../types.ts';
+import type {
+  ConnectedDevice,
+  NetworkInterfaceInfo,
+  PrintJob,
+  PrinterTarget,
+} from '../types.ts';
 import {
   formatBytes,
   formatClockTime,
@@ -25,6 +30,9 @@ import { SystemPrinterSetupModal } from './SystemPrinterSetupModal.tsx';
 interface PrintersViewProps {
   printers: PrinterTarget[];
   printJobs: PrintJob[];
+  devices?: ConnectedDevice[];
+  hostPlatform?: string;
+  hostHostname?: string;
   osSpoolerAvailable: boolean;
   osSpoolerMessage: string;
   networkInterfaces: NetworkInterfaceInfo[];
@@ -32,7 +40,14 @@ interface PrintersViewProps {
   onRescan: () => Promise<void>;
   onAddPrinter: (payload: {
     name: string;
-    sourceType: 'network-raw-9100' | 'network-ipp' | 'virtual-test';
+    sourceType:
+      | 'network-raw-9100'
+      | 'network-ipp'
+      | 'virtual-test'
+      | 'host-os-driver'
+      | 'remote-agent-driver';
+    osDriverName?: string;
+    hostMachineName?: string;
     ipAddress?: string;
     port?: number;
     ippPath?: string;
@@ -93,6 +108,9 @@ function renderJobStatus(status: PrintJob['status']) {
 export function PrintersView({
   printers,
   printJobs,
+  devices = [],
+  hostPlatform,
+  hostHostname,
   osSpoolerAvailable,
   osSpoolerMessage,
   networkInterfaces,
@@ -110,9 +128,15 @@ export function PrintersView({
   const [scanning, setScanning] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [sourceType, setSourceType] = useState<
-    'network-raw-9100' | 'network-ipp' | 'virtual-test'
-  >('network-raw-9100');
+    | 'remote-agent-driver'
+    | 'host-os-driver'
+    | 'network-raw-9100'
+    | 'network-ipp'
+    | 'virtual-test'
+  >('remote-agent-driver');
   const [name, setName] = useState('');
+  const [osDriverName, setOsDriverName] = useState('');
+  const [targetBridgeHost, setTargetBridgeHost] = useState('');
   const [ipAddress, setIpAddress] = useState('');
   const [port, setPort] = useState('9100');
   const [ippPath, setIppPath] = useState('/ipp/print');
@@ -120,7 +144,11 @@ export function PrintersView({
   const [error, setError] = useState<string | null>(null);
   const [agentToken, setAgentToken] = useState<string>('');
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedCupsCmd, setCopiedCupsCmd] = useState(false);
   const [setupPrinterId, setSetupPrinterId] = useState<string | null>(null);
+
+  const bridgeDevices = devices.filter((d) => d.kind === 'print-bridge');
+  const effectiveBridgeHost = targetBridgeHost || bridgeDevices[0]?.deviceName || '';
 
   const activeSetupPrinter = setupPrinterId
     ? printers.find((p) => p.id === setupPrinterId) || null
@@ -154,11 +182,27 @@ export function PrintersView({
       await onAddPrinter({
         name: name.trim(),
         sourceType,
-        ipAddress: sourceType === 'virtual-test' ? undefined : ipAddress.trim(),
-        port: sourceType === 'virtual-test' ? undefined : Number(port) || undefined,
+        osDriverName:
+          sourceType === 'host-os-driver' || sourceType === 'remote-agent-driver'
+            ? (osDriverName.trim() || name.trim())
+            : undefined,
+        hostMachineName:
+          sourceType === 'remote-agent-driver'
+            ? effectiveBridgeHost.trim()
+            : undefined,
+        ipAddress:
+          sourceType === 'network-raw-9100' || sourceType === 'network-ipp'
+            ? ipAddress.trim()
+            : undefined,
+        port:
+          sourceType === 'network-raw-9100' || sourceType === 'network-ipp'
+            ? Number(port) || undefined
+            : undefined,
         ippPath: sourceType === 'network-ipp' ? ippPath.trim() : undefined,
       });
       setName('');
+      setOsDriverName('');
+      setTargetBridgeHost('');
       setIpAddress('');
       setShowAddForm(false);
     } catch (err) {
@@ -178,6 +222,18 @@ export function PrintersView({
     }
   };
 
+  const handleCopyCupsFix = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        'sudo apt install -y cups && sudo systemctl enable --now cups'
+      );
+      setCopiedCupsCmd(true);
+      window.setTimeout(() => setCopiedCupsCmd(false), 2000);
+    } catch {
+      // ignore clipboard restriction
+    }
+  };
+
   const handleCreateToken = async () => {
     setError(null);
     try {
@@ -192,20 +248,39 @@ export function PrintersView({
     <div className="space-y-6">
       {/* Top Action & Spooler Summary */}
       <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
+        <div className="space-y-1.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-slate-50">
               Host Print Spooler Status
             </h2>
-            <span className="text-xs font-medium text-slate-400">
+            <span
+              className={`text-xs font-medium ${
+                osSpoolerAvailable ? 'text-emerald-400' : 'text-amber-300'
+              }`}
+            >
               <span aria-hidden="true">· </span>
               {osSpoolerAvailable ? 'Active' : 'Bridge / IP Mode'}
             </span>
           </div>
-          <p className="text-xs sm:text-sm text-slate-300 mt-1">{osSpoolerMessage}</p>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs sm:text-sm text-slate-300">{osSpoolerMessage}</p>
+          {!osSpoolerAvailable && hostPlatform === 'linux' && (
+            <div className="inline-flex flex-wrap items-center gap-2 pt-1">
+              <code className="text-xs font-mono text-amber-200 bg-[#081020] border border-amber-800/60 px-2.5 py-1 rounded">
+                sudo apt install -y cups &amp;&amp; sudo systemctl enable --now cups
+              </code>
+              <button
+                type="button"
+                onClick={() => void handleCopyCupsFix()}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-amber-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{copiedCupsCmd ? 'Copied' : 'Copy CUPS Fix'}</span>
+              </button>
+            </div>
+          )}
+          <p className="text-xs text-slate-400">
             Click <strong className="text-slate-200">Use in Apps</strong> on any shared printer to
-            add it to Adobe Acrobat Reader, Office, or web browsers via IPP or Raw 9100.
+            add it to PDF viewers, Office, or browsers via IPP or Raw 9100.
           </p>
         </div>
 
@@ -225,7 +300,7 @@ export function PrintersView({
             className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Network / Test Printer</span>
+            <span>Add System / Network Printer</span>
           </button>
           <button
             type="button"
@@ -254,9 +329,15 @@ export function PrintersView({
           className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-6 space-y-4"
         >
           <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-slate-50">
-              Register Network IP or Virtual Test Printer
-            </h3>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-50">
+                Register Standalone System Driver, Network IP, or Test Printer
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                If a Windows or host driver printer installed via standalone setup is not auto-listed,
+                bind it here by exact OS printer name.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setShowAddForm(false)}
@@ -279,6 +360,8 @@ export function PrintersView({
                 value={sourceType}
                 onChange={(e) => {
                   const val = e.target.value as
+                    | 'remote-agent-driver'
+                    | 'host-os-driver'
                     | 'network-raw-9100'
                     | 'network-ipp'
                     | 'virtual-test';
@@ -288,6 +371,12 @@ export function PrintersView({
                 }}
                 className="w-full px-3 py-2 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
+                <option value="remote-agent-driver">
+                  Windows / Workstation Driver (via Print Bridge)
+                </option>
+                <option value="host-os-driver">
+                  This Host OS Driver ({hostHostname || 'CUPS / Spooler'})
+                </option>
                 <option value="network-raw-9100">Network Raw TCP (Port 9100)</option>
                 <option value="network-ipp">Network IPP (Port 631)</option>
                 <option value="virtual-test">Virtual Test Queue (Dry-Run)</option>
@@ -310,13 +399,61 @@ export function PrintersView({
                 placeholder={
                   sourceType === 'virtual-test'
                     ? 'Office Dry-Run Queue'
-                    : 'HP LaserJet Warehouse'
+                    : sourceType === 'remote-agent-driver' || sourceType === 'host-os-driver'
+                      ? 'Canon LBP2900 / XP-58'
+                      : 'HP LaserJet Warehouse'
                 }
                 className="w-full px-3 py-2 text-sm bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
 
-            {sourceType !== 'virtual-test' && (
+            {(sourceType === 'remote-agent-driver' || sourceType === 'host-os-driver') && (
+              <>
+                <div>
+                  <label
+                    htmlFor="printer-driver-name"
+                    className="block text-xs font-medium text-slate-300 mb-1.5"
+                  >
+                    Exact OS Driver / Queue Name
+                  </label>
+                  <input
+                    id="printer-driver-name"
+                    type="text"
+                    value={osDriverName}
+                    onChange={(e) => setOsDriverName(e.target.value)}
+                    placeholder="Optional (defaults to Printer Name)"
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                {sourceType === 'remote-agent-driver' && (
+                  <div>
+                    <label
+                      htmlFor="printer-bridge-host"
+                      className="block text-xs font-medium text-slate-300 mb-1.5"
+                    >
+                      Workstation / PC Name
+                    </label>
+                    <input
+                      id="printer-bridge-host"
+                      type="text"
+                      required
+                      list="bridge-pc-options"
+                      value={targetBridgeHost || bridgeDevices[0]?.deviceName || ''}
+                      onChange={(e) => setTargetBridgeHost(e.target.value)}
+                      placeholder="DESKTOP-WIN11"
+                      className="w-full px-3 py-2 text-sm font-mono bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <datalist id="bridge-pc-options">
+                      {bridgeDevices.map((d) => (
+                        <option key={d.clientId} value={d.deviceName} />
+                      ))}
+                    </datalist>
+                  </div>
+                )}
+              </>
+            )}
+
+            {(sourceType === 'network-raw-9100' || sourceType === 'network-ipp') && (
               <>
                 <div>
                   <label
@@ -464,9 +601,10 @@ export function PrintersView({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {printers.map((printer) => {
               const isManual =
-                printer.sourceType === 'network-raw-9100' ||
-                printer.sourceType === 'network-ipp' ||
-                printer.sourceType === 'virtual-test';
+                printer.id.startsWith('net:') ||
+                printer.id.startsWith('virtual:') ||
+                printer.id.startsWith('manual-os:') ||
+                printer.id.startsWith('manual-agent:');
               const isIp =
                 printer.sourceType === 'network-raw-9100' ||
                 printer.sourceType === 'network-ipp';
@@ -674,6 +812,8 @@ export function PrintersView({
       <SystemPrinterSetupModal
         printer={activeSetupPrinter}
         networkInterfaces={networkInterfaces}
+        hostPlatform={hostPlatform}
+        osSpoolerAvailable={osSpoolerAvailable}
         onClose={() => setSetupPrinterId(null)}
         onConfigureGateway={onConfigureGateway}
         onDownloadSetupScript={onDownloadSetupScript}

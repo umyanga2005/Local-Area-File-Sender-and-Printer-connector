@@ -318,11 +318,15 @@ export function generatePrinterSetupScript(
   const queueLabel = `DragonGroup - ${safeDisplayName}`;
   const cupsQueueId = `DragonGroup_${safeDisplayName.replace(/[^a-zA-Z0-9]+/g, '_')}`;
   const cleanUrl = opts.ippUrl.replace(/["'`$&;|<>]/g, '');
+  const cupsIppUrl = cleanUrl.replace(/^http:\/\//i, 'ipp://');
+  const cleanHost = (opts.hostIp || '').replace(/["'`$&;|<>\s]/g, '');
+  const rawSocketUrl =
+    opts.rawPort && cleanHost ? `socket://${cleanHost}:${opts.rawPort}` : '';
 
   if (osTarget === 'windows') {
     const rawPortHint =
-      opts.rawPort && opts.hostIp
-        ? `echo   Optional Raw TCP Port: ${opts.hostIp}:${opts.rawPort}`
+      opts.rawPort && cleanHost
+        ? `echo   Optional Raw TCP Port: ${cleanHost}:${opts.rawPort}`
         : '';
     const content = [
       '@echo off',
@@ -367,10 +371,16 @@ export function generatePrinterSetupScript(
       'set -euo pipefail',
       `QUEUE_ID="${cupsQueueId}"`,
       `QUEUE_NAME="${queueLabel}"`,
-      `IPP_URL="${cleanUrl}"`,
+      `IPP_URL="${cupsIppUrl}"`,
+      `RAW_SOCKET_URL="${rawSocketUrl}"`,
       'echo "Adding $QUEUE_NAME ($IPP_URL) to macOS Printers & Scanners..."',
       'if ! lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -m everywhere -D "$QUEUE_NAME" 2>/dev/null; then',
-      '  lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -D "$QUEUE_NAME"',
+      '  if [ -n "$RAW_SOCKET_URL" ]; then',
+      '    echo "IPP Everywhere declined; trying Raw TCP socket ($RAW_SOCKET_URL)..."',
+      '    lpadmin -p "$QUEUE_ID" -E -v "$RAW_SOCKET_URL" -D "$QUEUE_NAME" || lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -D "$QUEUE_NAME"',
+      '  else',
+      '    lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -D "$QUEUE_NAME"',
+      '  fi',
       'fi',
       'cupsenable "$QUEUE_ID" 2>/dev/null || true',
       'cupsaccept "$QUEUE_ID" 2>/dev/null || true',
@@ -389,18 +399,46 @@ export function generatePrinterSetupScript(
     'set -euo pipefail',
     `QUEUE_ID="${cupsQueueId}"`,
     `QUEUE_NAME="${queueLabel}"`,
-    `IPP_URL="${cleanUrl}"`,
+    `IPP_URL="${cupsIppUrl}"`,
+    `RAW_SOCKET_URL="${rawSocketUrl}"`,
+    'SUDO=""',
+    'if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then',
+    '  SUDO="sudo"',
+    'fi',
     'if ! command -v lpadmin >/dev/null 2>&1; then',
-    '  echo "CUPS lpadmin is required. Install CUPS (e.g. sudo apt install cups) and re-run."',
+    '  echo "CUPS lpadmin is missing. Install CUPS first:"',
+    '  echo "  sudo apt update && sudo apt install -y cups cups-client"',
+    '  exit 1',
+    'fi',
+    'if ! lpstat -r 2>/dev/null | grep -qi "running"; then',
+    '  echo "Local Linux CUPS daemon is not running. Attempting to start CUPS..."',
+    '  if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files cups.service 2>/dev/null | grep -q "cups.service"; then',
+    '    $SUDO systemctl enable --now cups || true',
+    '  elif [ -x /etc/init.d/cups ]; then',
+    '    $SUDO /etc/init.d/cups start || true',
+    '  fi',
+    'fi',
+    'if ! lpstat -r 2>/dev/null | grep -qi "running"; then',
+    '  echo "Error: CUPS print daemon (cupsd) is not running or not installed."',
+    '  echo "Fix on Debian / Ubuntu / Kali Linux:"',
+    '  echo "  sudo apt update && sudo apt install -y cups"',
+    '  echo "  sudo systemctl enable --now cups"',
     '  exit 1',
     'fi',
     'echo "Registering $QUEUE_NAME ($IPP_URL) in Linux CUPS..."',
-    'if ! lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -m everywhere -D "$QUEUE_NAME" 2>/dev/null; then',
-    '  lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -D "$QUEUE_NAME"',
+    'if ! $SUDO lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -m everywhere -D "$QUEUE_NAME" 2>/dev/null; then',
+    '  if [ -n "$RAW_SOCKET_URL" ]; then',
+    '    echo "IPP Everywhere unavailable for this queue; trying Raw TCP socket ($RAW_SOCKET_URL)..."',
+    '    if ! $SUDO lpadmin -p "$QUEUE_ID" -E -v "$RAW_SOCKET_URL" -D "$QUEUE_NAME" 2>/dev/null; then',
+    '      $SUDO lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -D "$QUEUE_NAME"',
+    '    fi',
+    '  else',
+    '    $SUDO lpadmin -p "$QUEUE_ID" -E -v "$IPP_URL" -D "$QUEUE_NAME"',
+    '  fi',
     'fi',
-    'cupsenable "$QUEUE_ID" 2>/dev/null || true',
-    'cupsaccept "$QUEUE_ID" 2>/dev/null || true',
-    'echo "Done! \\"$QUEUE_NAME\\" is now ready in Acrobat Reader, LibreOffice, Chrome, and Firefox."',
+    '$SUDO cupsenable "$QUEUE_ID" 2>/dev/null || true',
+    '$SUDO cupsaccept "$QUEUE_ID" 2>/dev/null || true',
+    'echo "Done! \\"$QUEUE_NAME\\" is now ready in PDF viewers, LibreOffice, Chrome, and Firefox."',
     '',
   ].join('\n');
   return {

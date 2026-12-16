@@ -24,11 +24,23 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 function parseArgs(argv) {
-  const out = { server: ${JSON.stringify(defaultServerUrl)}, token: '', name: os.hostname() };
+  const out = {
+    server: ${JSON.stringify(defaultServerUrl)},
+    token: '',
+    name: os.hostname(),
+    extraPrinters: [],
+  };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--server' && argv[i + 1]) out.server = argv[++i];
     else if (argv[i] === '--token' && argv[i + 1]) out.token = argv[++i];
     else if (argv[i] === '--name' && argv[i + 1]) out.name = argv[++i];
+    else if (argv[i] === '--printer' && argv[i + 1]) {
+      const raw = argv[++i];
+      for (const item of raw.split(',')) {
+        const clean = item.trim();
+        if (clean) out.extraPrinters.push(clean);
+      }
+    }
   }
   return out;
 }
@@ -69,6 +81,7 @@ const WINDOWS_DISCOVER_PS = [
   '  }',
   '} catch {}',
   'try {',
+  '  Import-Module PrintManagement -ErrorAction SilentlyContinue',
   '  foreach ($p in (Get-Printer)) {',
   '    $st = ([string]$p.PrinterStatus).ToLowerInvariant()',
   '    $isOff = ($st -eq "offline") -or ($p.PrinterStatus -eq 7)',
@@ -77,15 +90,56 @@ const WINDOWS_DISCOVER_PS = [
   '  }',
   '} catch {}',
   'try {',
+  '  Add-Type -AssemblyName System.Printing',
+  '  $ps = New-Object System.Printing.LocalPrintServer',
+  '  $defQueue = ""',
+  '  try { $defQueue = $ps.DefaultPrintQueue.Name } catch {}',
+  '  foreach ($q in $ps.GetPrintQueues(@("Local", "Connections"))) {',
+  '    Add-Entry $q.Name $q.QueueDriver.Name $q.QueuePort.Name $q.IsOffline $q.IsBusy ($q.Name -eq $defQueue)',
+  '  }',
+  '} catch {}',
+  'try {',
   '  Add-Type -AssemblyName System.Drawing',
-  '  $defName = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName',
+  '  $defName = ""',
+  '  try { $defName = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName } catch {}',
   '  foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {',
   '    Add-Entry $n "Windows Driver" "" $false $false ($n -eq $defName)',
+  '  }',
+  '} catch {}',
+  'try {',
+  '  Get-ChildItem "HKLM:\\\\SYSTEM\\\\CurrentControlSet\\\\Control\\\\Print\\\\Printers" | ForEach-Object {',
+  '    $props = Get-ItemProperty $_.PSPath',
+  '    $pName = if ($props.Name) { $props.Name } else { $_.PSChildName }',
+  '    Add-Entry $pName $props."Printer Driver" $props.Port $false $false $false',
+  '  }',
+  '} catch {}',
+  'try {',
+  '  Get-ChildItem "HKCU:\\\\Printers\\\\Connections" | ForEach-Object {',
+  '    $unc = $_.PSChildName -replace ",", "\\\\\\\\"',
+  '    Add-Entry $unc "Windows Network Driver" "Registry" $false $false $false',
   '  }',
   '} catch {}',
   '$list = @($map.Values)',
   'if ($list.Count -eq 0) { "[]" } else { ConvertTo-Json -InputObject $list -Compress }',
 ].join('\\n');
+
+function mergeExtraPrinters(list, hostName) {
+  const seen = new Set(list.map((p) => p.osDriverName.toLowerCase()));
+  for (const extra of config.extraPrinters) {
+    if (!seen.has(extra.toLowerCase())) {
+      seen.add(extra.toLowerCase());
+      list.push({
+        name: extra,
+        osDriverName: extra,
+        driverDetail: 'Manual Driver Binding (--printer)',
+        hostMachineName: hostName,
+        status: 'ready',
+        isDefault: false,
+      });
+    }
+  }
+  return list;
+}
 
 async function discoverLocalDriverPrinters() {
   const hostName = config.name || os.hostname();
@@ -95,13 +149,13 @@ async function discoverLocalDriverPrinters() {
       const { stdout } = await execFileAsync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-        { timeout: 12_000, maxBuffer: 2 * 1024 * 1024 }
+        { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }
       );
       const raw = stdout.trim();
-      if (!raw) return [];
+      if (!raw) return mergeExtraPrinters([], hostName);
       const parsed = JSON.parse(raw);
       const rows = Array.isArray(parsed) ? parsed : [parsed];
-      return rows
+      const detected = rows
         .filter((r) => r && r.Name)
         .map((r) => ({
           name: String(r.Name).trim(),
@@ -111,9 +165,10 @@ async function discoverLocalDriverPrinters() {
           status: r.Offline ? 'offline' : r.Busy ? 'busy' : 'ready',
           isDefault: Boolean(r.Default),
         }));
+      return mergeExtraPrinters(detected, hostName);
     } catch (err) {
       console.error('Windows printer scan warning:', err?.message || err);
-      return [];
+      return mergeExtraPrinters([], hostName);
     }
   }
 
@@ -142,9 +197,9 @@ async function discoverLocalDriverPrinters() {
     for (const p of list) {
       if (defName && p.osDriverName === defName) p.isDefault = true;
     }
-    return list;
+    return mergeExtraPrinters(list, hostName);
   } catch {
-    return [];
+    return mergeExtraPrinters([], hostName);
   }
 }
 
@@ -160,14 +215,16 @@ async function printLocalFile(filePath, job) {
       '$copies = [int]$env:LB_PRINT_COPIES',
       '$landscape = ($env:LB_PRINT_ORIENTATION -eq "landscape")',
       '$ext = [System.IO.Path]::GetExtension($file).ToLowerInvariant()',
-      'for ($i = 0; $i -lt $copies; $i++) {',
+      'function Invoke-WinPrint($f, $p) {',
       '  if ($ext -in @(".txt", ".log", ".csv", ".md", ".json", ".xml")) {',
-      '    Get-Content -Raw -Path $file | Out-Printer -Name $printer',
-      '  } elseif ($ext -in @(".png", ".jpg", ".jpeg", ".bmp", ".gif")) {',
+      '    Get-Content -Raw -Path $f | Out-Printer -Name $p',
+      '    return',
+      '  }',
+      '  if ($ext -in @(".png", ".jpg", ".jpeg", ".bmp", ".gif")) {',
       '    Add-Type -AssemblyName System.Drawing',
-      '    $img = [System.Drawing.Image]::FromFile($file)',
+      '    $img = [System.Drawing.Image]::FromFile($f)',
       '    $doc = New-Object System.Drawing.Printing.PrintDocument',
-      '    $doc.PrinterSettings.PrinterName = $printer',
+      '    $doc.PrinterSettings.PrinterName = $p',
       '    $doc.DefaultPageSettings.Landscape = $landscape',
       '    $doc.add_PrintPage({ param($s, $e)',
       '      $bounds = $e.MarginBounds',
@@ -178,17 +235,30 @@ async function printLocalFile(filePath, job) {
       '      $e.HasMorePages = $false',
       '    })',
       '    try { $doc.Print() } finally { $img.Dispose(); $doc.Dispose() }',
-      '  } else {',
+      '    return',
+      '  }',
+      '  try {',
       '    $psi = New-Object System.Diagnostics.ProcessStartInfo',
-      '    $psi.FileName = $file',
+      '    $psi.FileName = $f',
       '    $psi.Verb = "PrintTo"',
-      '    $psi.Arguments = "\\"" + $printer + "\\""',
+      '    $psi.Arguments = "\\"" + $p + "\\""',
       '    $psi.UseShellExecute = $true',
       '    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden',
       '    $proc = [System.Diagnostics.Process]::Start($psi)',
       '    if ($proc) { $proc.WaitForExit(20000) | Out-Null }',
+      '    return',
+      '  } catch {',
+      '    if ($ext -eq ".pdf") {',
+      '      $pf86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")',
+      '      $sumatra = @("$env:LOCALAPPDATA\\\\SumatraPDF\\\\SumatraPDF.exe", "$env:ProgramFiles\\\\SumatraPDF\\\\SumatraPDF.exe", "$pf86\\\\SumatraPDF\\\\SumatraPDF.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1',
+      '      if ($sumatra) { Start-Process -FilePath $sumatra -ArgumentList @("-print-to", $p, "-silent", $f) -WindowStyle Hidden -Wait; return }',
+      '      $acro = @("$env:ProgramFiles\\\\Adobe\\\\Acrobat DC\\\\Acrobat\\\\Acrobat.exe", "$pf86\\\\Adobe\\\\Acrobat Reader DC\\\\Reader\\\\AcroRd32.exe", "$env:ProgramFiles\\\\Adobe\\\\Acrobat Reader DC\\\\Reader\\\\AcroRd32.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1',
+      '      if ($acro) { Start-Process -FilePath $acro -ArgumentList @("/t", $f, $p) -WindowStyle Hidden; Start-Sleep -Seconds 4; return }',
+      '    }',
+      '    throw "No Windows PrintTo handler found for $ext files on this PC. Install SumatraPDF or Adobe Reader to spool PDFs from LAN apps."',
       '  }',
       '}',
+      'for ($i = 0; $i -lt $copies; $i++) { Invoke-WinPrint $file $printer }',
     ].join('\\n');
     const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
     await execFileAsync(

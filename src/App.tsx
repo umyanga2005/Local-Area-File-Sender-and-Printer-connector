@@ -713,6 +713,9 @@ export default function App() {
             <PrintersView
               printers={printers}
               printJobs={printJobs}
+              devices={devices}
+              hostPlatform={snapshot?.hostPlatform}
+              hostHostname={snapshot?.hostHostname}
               osSpoolerAvailable={snapshot?.osSpoolerAvailable ?? false}
               osSpoolerMessage={snapshot?.osSpoolerMessage ?? 'Checking local spooler...'}
               networkInterfaces={networkInterfaces}

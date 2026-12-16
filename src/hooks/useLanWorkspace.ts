@@ -709,7 +709,14 @@ export function useLanWorkspace() {
   const addNetworkPrinter = useCallback(
     async (payload: {
       name: string;
-      sourceType: 'network-raw-9100' | 'network-ipp' | 'virtual-test';
+      sourceType:
+        | 'network-raw-9100'
+        | 'network-ipp'
+        | 'virtual-test'
+        | 'host-os-driver'
+        | 'remote-agent-driver';
+      osDriverName?: string;
+      hostMachineName?: string;
       ipAddress?: string;
       port?: number;
       ippPath?: string;

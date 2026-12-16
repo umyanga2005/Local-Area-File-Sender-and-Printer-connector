@@ -63,6 +63,7 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
         '  }',
         '} catch {}',
         'try {',
+        '  Import-Module PrintManagement -ErrorAction SilentlyContinue',
         '  foreach ($p in (Get-Printer)) {',
         '    $st = ([string]$p.PrinterStatus).ToLowerInvariant()',
         '    $isOff = ($st -eq "offline") -or ($p.PrinterStatus -eq 7)',
@@ -71,10 +72,33 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
         '  }',
         '} catch {}',
         'try {',
+        '  Add-Type -AssemblyName System.Printing',
+        '  $ps = New-Object System.Printing.LocalPrintServer',
+        '  $defQueue = ""',
+        '  try { $defQueue = $ps.DefaultPrintQueue.Name } catch {}',
+        '  foreach ($q in $ps.GetPrintQueues(@("Local", "Connections"))) {',
+        '    Add-Entry $q.Name $q.QueueDriver.Name $q.QueuePort.Name $q.IsOffline $q.IsBusy ($q.Name -eq $defQueue)',
+        '  }',
+        '} catch {}',
+        'try {',
         '  Add-Type -AssemblyName System.Drawing',
-        '  $defName = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName',
+        '  $defName = ""',
+        '  try { $defName = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName } catch {}',
         '  foreach ($n in [System.Drawing.Printing.PrinterSettings]::InstalledPrinters) {',
         '    Add-Entry $n "Windows Driver" "" $false $false ($n -eq $defName)',
+        '  }',
+        '} catch {}',
+        'try {',
+        '  Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers" | ForEach-Object {',
+        '    $props = Get-ItemProperty $_.PSPath',
+        '    $pName = if ($props.Name) { $props.Name } else { $_.PSChildName }',
+        '    Add-Entry $pName $props."Printer Driver" $props.Port $false $false $false',
+        '  }',
+        '} catch {}',
+        'try {',
+        '  Get-ChildItem "HKCU:\\Printers\\Connections" | ForEach-Object {',
+        '    $unc = $_.PSChildName -replace ",", "\\\\"',
+        '    Add-Entry $unc "Windows Network Driver" "Registry" $false $false $false',
         '  }',
         '} catch {}',
         '$list = @($map.Values)',
@@ -84,7 +108,7 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
       const { stdout } = await execFileAsync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-        { timeout: 12_000, maxBuffer: 2 * 1024 * 1024 }
+        { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }
       );
       const raw = stdout.trim();
       if (!raw) {
@@ -148,10 +172,32 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
 
   // macOS & Linux (CUPS)
   try {
+    let schedulerRunning = true;
+    try {
+      const { stdout: schedOut } = await execFileAsync('lpstat', ['-r'], { timeout: 3000 });
+      if (/not running/i.test(schedOut)) {
+        schedulerRunning = false;
+      }
+    } catch {
+      // lpstat -r may fail when cupsd socket is down; check lpstat -p below
+    }
+
+    if (!schedulerRunning) {
+      return {
+        printers: [],
+        available: false,
+        message:
+          process.platform === 'linux'
+            ? 'CUPS print service is stopped on this Linux host. Start it with: sudo systemctl enable --now cups'
+            : 'CUPS scheduler is stopped on this host.',
+      };
+    }
+
     const { stdout } = await execFileAsync('lpstat', ['-p', '-d'], { timeout: 4000 });
     const lines = stdout.split(/\r?\n/);
     let defaultPrinter = '';
     const printers: PrinterTarget[] = [];
+    const seen = new Set<string>();
 
     for (const line of lines) {
       const defMatch = line.match(/^system default destination:\s*(.+)$/i);
@@ -162,6 +208,8 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
       const pMatch = line.match(/^printer\s+(\S+)\s+(.+)$/i);
       if (pMatch) {
         const name = pMatch[1].trim();
+        if (seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
         const detail = pMatch[2].trim();
         const isDisabled = /disabled|offline/i.test(detail);
         const isBusy = /printing|processing/i.test(detail);
@@ -197,12 +245,17 @@ export async function discoverOsPrinters(): Promise<OsPrinterDiscoveryResult> {
           ? `CUPS spooler active (${printers.length} printer${printers.length === 1 ? '' : 's'} detected).`
           : 'CUPS spooler active — no local printers configured yet.',
     };
-  } catch {
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : '';
+    const cupsDown = /bad file descriptor|connection refused|unable to connect|scheduler/i.test(
+      errMsg
+    );
     return {
       printers: [],
       available: false,
-      message:
-        'No local OS print spooler detected in this environment. Attach a LAN Print Bridge from a PC with driver printers, or add a Network IP printer.',
+      message: cupsDown
+        ? 'CUPS print service is not running on this Linux host. Start it with: sudo systemctl enable --now cups'
+        : 'No local OS print spooler detected in this environment. Attach a LAN Print Bridge from a PC with driver printers, or add a System / Network printer.',
     };
   }
 }
