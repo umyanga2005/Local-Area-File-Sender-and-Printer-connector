@@ -73,7 +73,7 @@ function writePngWrappedIco(pngPath, icoPath) {
 
 console.log('1. Building DragonGroup LocalBridge LAN frontend...');
 if (!fs.existsSync(path.join(repoRoot, 'node_modules'))) {
-  runCmd('npm', ['install', '--include=dev'], repoRoot);
+  runCmd('npm', ['install', '--include=dev', '--legacy-peer-deps'], repoRoot);
 }
 runCmd('npm', ['run', 'build'], repoRoot);
 

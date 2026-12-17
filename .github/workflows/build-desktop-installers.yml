@@ -34,7 +34,7 @@ jobs:
 
       - name: Install root dependencies & build frontend
         run: |
-          npm install --include=dev
+          npm install --include=dev --legacy-peer-deps
           npm run build
 
       - name: Install desktop packager & prepare bundle

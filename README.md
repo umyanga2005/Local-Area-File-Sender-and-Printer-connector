@@ -114,7 +114,7 @@ Download prebuilt packages from [**GitHub Releases**](https://github.com/umyanga
 ```bash
 git clone https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector.git
 cd Local-Area-File-Sender-and-Printer-connector
-npm install
+npm install --legacy-peer-deps
 npm run dev
 ```
 
