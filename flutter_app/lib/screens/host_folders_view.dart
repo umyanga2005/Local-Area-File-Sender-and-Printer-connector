@@ -551,81 +551,92 @@ class _HostFoldersViewState extends State<HostFoldersView> {
                     )
                   : _isGridView
                       ? CustomScrollView(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                           slivers: [
                             if (folders.isNotEmpty)
-                              SliverList(
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, index) {
-                                    final folder = folders[index];
-                                    return Padding(
-                                      padding: const EdgeInsets.only(bottom: 8),
-                                      child: InkWell(
-                                        onTap: () => _openShareDir(
-                                          _selectedShareId!,
-                                          folder.relativePath,
-                                        ),
-                                        borderRadius: BorderRadius.circular(12),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 14,
-                                            vertical: 12,
+                              SliverPadding(
+                                padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  4,
+                                  16,
+                                  files.isEmpty ? 24 : 0,
+                                ),
+                                sliver: SliverList(
+                                  delegate: SliverChildBuilderDelegate(
+                                    (context, index) {
+                                      final folder = folders[index];
+                                      return Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 8),
+                                        child: InkWell(
+                                          onTap: () => _openShareDir(
+                                            _selectedShareId!,
+                                            folder.relativePath,
                                           ),
-                                          decoration: BoxDecoration(
-                                            color: AppColors.card,
-                                            borderRadius:
-                                                BorderRadius.circular(12),
-                                            border: Border.all(
-                                              color: AppColors.border,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 12,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.card,
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: AppColors.border,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                const Icon(
+                                                  Icons.folder_outlined,
+                                                  color: AppColors.primary,
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        folder.name,
+                                                        style: const TextStyle(
+                                                          fontSize: 14,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: AppColors
+                                                              .textPrimary,
+                                                        ),
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                      ),
+                                                      Text(
+                                                        'Folder · ${formatRelativeTime(folder.modifiedAt)}',
+                                                        style: const TextStyle(
+                                                          fontSize: 11,
+                                                          color: AppColors
+                                                              .textSecondary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                                const Icon(
+                                                  Icons.chevron_right,
+                                                  color:
+                                                      AppColors.textSecondary,
+                                                ),
+                                              ],
                                             ),
                                           ),
-                                          child: Row(
-                                            children: [
-                                              const Icon(
-                                                Icons.folder_outlined,
-                                                color: AppColors.primary,
-                                              ),
-                                              const SizedBox(width: 12),
-                                              Expanded(
-                                                child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      folder.name,
-                                                      style: const TextStyle(
-                                                        fontSize: 14,
-                                                        fontWeight:
-                                                            FontWeight.w600,
-                                                        color:
-                                                            AppColors.textPrimary,
-                                                      ),
-                                                      maxLines: 1,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                    ),
-                                                    Text(
-                                                      'Folder · ${formatRelativeTime(folder.modifiedAt)}',
-                                                      style: const TextStyle(
-                                                        fontSize: 11,
-                                                        color: AppColors
-                                                            .textSecondary,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                              const Icon(
-                                                Icons.chevron_right,
-                                                color: AppColors.textSecondary,
-                                              ),
-                                            ],
-                                          ),
                                         ),
-                                      ),
-                                    );
-                                  },
-                                  childCount: folders.length,
+                                      );
+                                    },
+                                    childCount: folders.length,
+                                  ),
                                 ),
                               ),
                             if (folders.isNotEmpty && files.isNotEmpty)
@@ -633,143 +644,159 @@ class _HostFoldersViewState extends State<HostFoldersView> {
                                 child: SizedBox(height: 6),
                               ),
                             if (files.isNotEmpty)
-                              SliverGrid(
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: gridColumns,
-                                  crossAxisSpacing: 10,
-                                  mainAxisSpacing: 10,
-                                  childAspectRatio: 0.78,
+                              SliverPadding(
+                                padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  folders.isEmpty ? 4 : 0,
+                                  16,
+                                  24,
                                 ),
-                                delegate: SliverChildBuilderDelegate(
-                                  (context, index) {
-                                    final file = files[index];
-                                    return Container(
-                                      decoration: BoxDecoration(
-                                        color: AppColors.card,
-                                        borderRadius: BorderRadius.circular(12),
-                                        border:
-                                            Border.all(color: AppColors.border),
-                                      ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          Expanded(
-                                            child: InkWell(
-                                              onTap: () =>
-                                                  _openFilePreviewOrLightbox(
-                                                file,
-                                                imageFiles,
+                                sliver: SliverGrid(
+                                  gridDelegate:
+                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: gridColumns,
+                                    crossAxisSpacing: 10,
+                                    mainAxisSpacing: 10,
+                                    childAspectRatio: 0.78,
+                                  ),
+                                  delegate: SliverChildBuilderDelegate(
+                                    (context, index) {
+                                      final file = files[index];
+                                      return Container(
+                                        decoration: BoxDecoration(
+                                          color: AppColors.card,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border: Border.all(
+                                              color: AppColors.border),
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            Expanded(
+                                              child: InkWell(
+                                                onTap: () =>
+                                                    _openFilePreviewOrLightbox(
+                                                  file,
+                                                  imageFiles,
+                                                ),
+                                                child:
+                                                    _buildGridThumbnail(file),
                                               ),
-                                              child: _buildGridThumbnail(file),
                                             ),
-                                          ),
-                                          Container(
-                                            decoration: const BoxDecoration(
-                                              border: Border(
-                                                top: BorderSide(
-                                                  color: AppColors.border,
+                                            Container(
+                                              decoration: const BoxDecoration(
+                                                border: Border(
+                                                  top: BorderSide(
+                                                    color: AppColors.border,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                            padding: const EdgeInsets.fromLTRB(
-                                              10,
-                                              8,
-                                              6,
-                                              8,
-                                            ),
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                InkWell(
-                                                  onTap: () =>
-                                                      _openFilePreviewOrLightbox(
-                                                    file,
-                                                    imageFiles,
-                                                  ),
-                                                  child: Text(
-                                                    file.name,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontSize: 12,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      color:
-                                                          AppColors.textPrimary,
+                                              padding:
+                                                  const EdgeInsets.fromLTRB(
+                                                10,
+                                                8,
+                                                6,
+                                                8,
+                                              ),
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  InkWell(
+                                                    onTap: () =>
+                                                        _openFilePreviewOrLightbox(
+                                                      file,
+                                                      imageFiles,
+                                                    ),
+                                                    child: Text(
+                                                      file.name,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: AppColors
+                                                            .textPrimary,
+                                                      ),
                                                     ),
                                                   ),
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Row(
-                                                  children: [
-                                                    Expanded(
-                                                      child: Text(
-                                                        '${file.extension.toUpperCase()} · ${formatBytes(file.sizeBytes)}',
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                        style: const TextStyle(
-                                                          fontSize: 10,
-                                                          color: AppColors
-                                                              .textSecondary,
+                                                  const SizedBox(height: 2),
+                                                  Row(
+                                                    children: [
+                                                      Expanded(
+                                                        child: Text(
+                                                          '${file.extension.toUpperCase()} · ${formatBytes(file.sizeBytes)}',
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 10,
+                                                            color: AppColors
+                                                                .textSecondary,
+                                                          ),
                                                         ),
                                                       ),
-                                                    ),
-                                                    IconButton(
-                                                      onPressed: () =>
-                                                          showPrintJobSheet(
-                                                        context: context,
-                                                        controller:
-                                                            widget.controller,
-                                                        initialHostFile: file,
+                                                      IconButton(
+                                                        onPressed: () =>
+                                                            showPrintJobSheet(
+                                                          context: context,
+                                                          controller:
+                                                              widget.controller,
+                                                          initialHostFile: file,
+                                                        ),
+                                                        icon: const Icon(
+                                                          Icons.print_outlined,
+                                                          size: 17,
+                                                        ),
+                                                        color: AppColors
+                                                            .textSecondary,
+                                                        tooltip: 'Print',
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                          minWidth: 36,
+                                                          minHeight: 36,
+                                                        ),
+                                                        padding:
+                                                            EdgeInsets.zero,
                                                       ),
-                                                      icon: const Icon(
-                                                        Icons.print_outlined,
-                                                        size: 17,
+                                                      IconButton(
+                                                        onPressed: () =>
+                                                            _downloadAndOpen(
+                                                          file,
+                                                        ),
+                                                        icon: const Icon(
+                                                          Icons
+                                                              .download_outlined,
+                                                          size: 18,
+                                                        ),
+                                                        color:
+                                                            AppColors.primary,
+                                                        tooltip: 'Save & Open',
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                          minWidth: 36,
+                                                          minHeight: 36,
+                                                        ),
+                                                        padding:
+                                                            EdgeInsets.zero,
                                                       ),
-                                                      color: AppColors
-                                                          .textSecondary,
-                                                      tooltip: 'Print',
-                                                      constraints:
-                                                          const BoxConstraints(
-                                                        minWidth: 36,
-                                                        minHeight: 36,
-                                                      ),
-                                                      padding: EdgeInsets.zero,
-                                                    ),
-                                                    IconButton(
-                                                      onPressed: () =>
-                                                          _downloadAndOpen(
-                                                        file,
-                                                      ),
-                                                      icon: const Icon(
-                                                        Icons.download_outlined,
-                                                        size: 18,
-                                                      ),
-                                                      color: AppColors.primary,
-                                                      tooltip: 'Save & Open',
-                                                      constraints:
-                                                          const BoxConstraints(
-                                                        minWidth: 36,
-                                                        minHeight: 36,
-                                                      ),
-                                                      padding: EdgeInsets.zero,
-                                                    ),
-                                                  ],
-                                                ),
-                                              ],
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                                  childCount: files.length,
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                    childCount: files.length,
+                                  ),
                                 ),
                               ),
                           ],
