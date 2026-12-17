@@ -65,6 +65,11 @@ interface FilesViewProps {
   onUnlinkHostShare: (shareId: string) => Promise<void>;
   onBrowseHostShare: (shareId: string, relativePath?: string) => Promise<HostShareBrowseResult>;
   onDownloadHostFile: (file: HostFileEntry) => Promise<void>;
+  onDownloadHostFilesZip: (
+    shareId: string,
+    paths: string[],
+    shareLabel?: string
+  ) => Promise<void>;
   onPreviewHostFile: (file: HostFileEntry, shareLabel: string) => void;
   onPrintHostFile: (file: HostFileEntry) => void;
 }
@@ -118,6 +123,7 @@ export function FilesView({
   onUnlinkHostShare,
   onBrowseHostShare,
   onDownloadHostFile,
+  onDownloadHostFilesZip,
   onPreviewHostFile,
   onPrintHostFile,
 }: FilesViewProps) {
@@ -230,6 +236,7 @@ export function FilesView({
           onUnlinkHostShare={onUnlinkHostShare}
           onBrowseHostShare={onBrowseHostShare}
           onDownloadHostFile={onDownloadHostFile}
+          onDownloadHostFilesZip={onDownloadHostFilesZip}
           onPreviewHostFile={onPreviewHostFile}
           onPrintHostFile={onPrintHostFile}
         />

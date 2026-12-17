@@ -168,6 +168,59 @@ export function consumeHostFileTicket(
   return record.shareId === shareId && record.relativePath === relativePath;
 }
 
+export function issueHostMediaToken(
+  shareId: string,
+  relativePath: string,
+  ttlMs = 15 * 60 * 1000
+): string {
+  const now = Date.now();
+  const payload = Buffer.from(
+    JSON.stringify({
+      s: shareId,
+      p: relativePath,
+      iat: now,
+      exp: now + ttlMs,
+    })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`hm:${payload}`)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyHostMediaToken(
+  token: string,
+  shareId: string,
+  relativePath: string
+): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`hm:${payload}`)
+    .digest('base64url');
+  if (!constantTimeEqualToken(sig, expectedSig)) {
+    return false;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      s?: string;
+      p?: string;
+      iat?: number;
+      exp?: number;
+    };
+    if (!decoded.exp || decoded.exp < Date.now()) return false;
+    const minIat = revokedBeforeMs.get('all') || 0;
+    if ((decoded.iat || 0) < minIat) return false;
+    return decoded.s === shareId && decoded.p === relativePath;
+  } catch {
+    return false;
+  }
+}
+
 export function issueAgentPairingToken(): string {
   const now = Date.now();
   for (const [k, exp] of agentPairingTokens.entries()) {

@@ -999,6 +999,42 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const downloadHostFilesZip = useCallback(
+    async (shareId: string, paths: string[], shareLabel?: string) => {
+      const res = await fetch(
+        `/api/host-shares/${encodeURIComponent(shareId)}/download-zip`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ paths }),
+        }
+      );
+      if (!res.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(
+          res,
+          'Could not create ZIP archive.'
+        ).catch(() => ({ error: 'Could not create ZIP archive.' }));
+        throw new Error(errData.error || 'Could not create ZIP archive.');
+      }
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/i);
+      const safeFallback = (shareLabel || 'shared-folder')
+        .replace(/[^a-zA-Z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const filename = match?.[1] || `${safeFallback || 'shared-folder'}-files.zip`;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+    },
+    [authHeaders]
+  );
+
   const downloadAgentScript = useCallback(async () => {
     const res = await fetch('/api/agent/script', { headers: authHeaders() });
     if (!res.ok) throw new Error('Failed to download Print Bridge script.');
@@ -1306,6 +1342,7 @@ export function useLanWorkspace() {
     unlinkHostShare,
     browseHostShare,
     downloadHostFile,
+    downloadHostFilesZip,
     fetchHostPreviewBlobUrl,
     rescanPrinters,
     addNetworkPrinter,

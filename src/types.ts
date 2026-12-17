@@ -204,6 +204,7 @@ export interface HostFileEntry {
   category: FileCategory;
   sizeBytes: number;
   modifiedAt: string;
+  mediaToken?: string;
 }
 
 export interface HostShareBrowseResult {
@@ -272,3 +273,17 @@ export type WsServerMessage =
   | { type: 'security:updated'; security: SecurityStatus }
   | { type: 'update:status'; status: AppUpdateStatus }
   | { type: 'error'; message: string };
+
+export interface LocalbridgeDesktopBridge {
+  isDesktopApp: boolean;
+  startNativeFileDragSync?: (payload: {
+    shareId: string;
+    relativePath: string;
+  }) => boolean;
+}
+
+declare global {
+  interface Window {
+    localbridgeDesktop?: LocalbridgeDesktopBridge;
+  }
+}

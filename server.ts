@@ -29,7 +29,7 @@ import {
   normalizeClientIp,
 } from './server/network.ts';
 import { SYSTEM_OWNER } from './src/constants/branding.ts';
-import { buildZipFromDirectory } from './server/zipBuilder.ts';
+import { buildZipFromDirectory, buildZipFromFileList } from './server/zipBuilder.ts';
 import {
   applyGitHubUpdate,
   checkForGitHubUpdates,
@@ -88,10 +88,12 @@ import {
   issueAgentPairingToken,
   issueDownloadTicket,
   issueHostFileTicket,
+  issueHostMediaToken,
   issueSessionToken,
   issueSpoolTicket,
   revokeAllSessions,
   verifyAgentAuth,
+  verifyHostMediaToken,
   verifyPin,
   verifySessionToken,
 } from './server/security.ts';
@@ -1631,11 +1633,19 @@ async function startServer(): Promise<void> {
           createdAt: found.share.createdAt,
           relativePath: relPath,
         });
+        result.files = result.files.map((f) => ({
+          ...f,
+          mediaToken: issueHostMediaToken(found.share.id, f.relativePath),
+        }));
         res.json(result);
         return;
       }
 
       const result = await listHostShareContents(found.share, relPath);
+      result.files = result.files.map((f) => ({
+        ...f,
+        mediaToken: issueHostMediaToken(found.share.id, f.relativePath),
+      }));
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -1695,9 +1705,11 @@ async function startServer(): Promise<void> {
     }
 
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const mediaToken = typeof req.query.mt === 'string' ? req.query.mt : '';
     const authed =
       isRequestAuthenticated(req) ||
-      (ticket.length > 0 && consumeHostFileTicket(ticket, found.share.id, cleanRelPath));
+      (ticket.length > 0 && consumeHostFileTicket(ticket, found.share.id, cleanRelPath)) ||
+      (mediaToken.length > 0 && verifyHostMediaToken(mediaToken, found.share.id, cleanRelPath));
 
     if (!authed) {
       res.status(401).json({ error: 'Unauthorized file access.' });
@@ -1732,6 +1744,9 @@ async function startServer(): Promise<void> {
             'Content-Disposition',
             `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"; filename*=UTF-8''${encodedName}`
           );
+          if (inline) {
+            res.setHeader('Cache-Control', 'private, max-age=300');
+          }
           const contentLen = relayReq.headers['content-length'];
           if (contentLen) res.setHeader('Content-Length', contentLen);
 
@@ -1766,7 +1781,150 @@ async function startServer(): Promise<void> {
         'Content-Disposition',
         `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"; filename*=UTF-8''${encodedName}`
       );
+      if (inline) {
+        res.setHeader('Cache-Control', 'private, max-age=300');
+      }
       res.sendFile(targetReal);
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : 'Host file not found.',
+      });
+    }
+  });
+
+  app.post('/api/host-shares/:id/download-zip', requireAuth, async (req, res) => {
+    const found = findShareById(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: 'Shared folder not found.' });
+      return;
+    }
+
+    const rawPaths: unknown[] = Array.isArray(req.body?.paths) ? req.body.paths : [];
+    const cleanPaths: string[] = Array.from(
+      new Set<string>(
+        rawPaths
+          .filter((p: unknown): p is string => typeof p === 'string' && p.trim().length > 0)
+          .slice(0, 100)
+      )
+    );
+    if (cleanPaths.length === 0) {
+      res.status(400).json({ error: 'Select one or more files to download as ZIP.' });
+      return;
+    }
+
+    const tempSpoolFiles: string[] = [];
+    const zipEntries: Array<{ relPath: string; fullPath: string }> = [];
+    const usedNames = new Set<string>();
+    let totalBytes = 0;
+    const MAX_ZIP_RAW_BYTES = 512 * 1024 * 1024;
+
+    const allocateUniqueName = (rawRel: string): string => {
+      const base = path.basename(rawRel) || 'file.bin';
+      if (!usedNames.has(base.toLowerCase())) {
+        usedNames.add(base.toLowerCase());
+        return base;
+      }
+      const ext = path.extname(base);
+      const stem = ext ? base.slice(0, -ext.length) : base;
+      let idx = 2;
+      while (usedNames.has(`${stem} (${idx})${ext}`.toLowerCase())) {
+        idx += 1;
+      }
+      const candidate = `${stem} (${idx})${ext}`;
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    };
+
+    try {
+      if (found.share.sourceKind === 'remote-agent') {
+        if (!found.agent || found.agent.ws.readyState !== WebSocket.OPEN) {
+          res.status(503).json({
+            error: `Share PC "${found.share.machineName || 'workstation'}" is currently offline.`,
+          });
+          return;
+        }
+        for (const rawRel of cleanPaths) {
+          const cleanRel = normalizeRelativePath(rawRel);
+          if (!cleanRel) continue;
+          const fileName = path.basename(cleanRel) || 'file.bin';
+          const spooled = await fetchRemoteShareFileToSpool(
+            found.agent,
+            found.share,
+            cleanRel,
+            fileName
+          );
+          tempSpoolFiles.push(spooled.filePath);
+          totalBytes += spooled.sizeBytes;
+          if (totalBytes > MAX_ZIP_RAW_BYTES) {
+            throw new Error('Selected files exceed the 512 MB ZIP bundle limit.');
+          }
+          zipEntries.push({
+            relPath: allocateUniqueName(cleanRel),
+            fullPath: spooled.filePath,
+          });
+        }
+      } else {
+        for (const rawRel of cleanPaths) {
+          const { targetReal, cleanRelativePath, stat } = await resolveHostShareTarget(
+            found.share,
+            rawRel,
+            'file'
+          );
+          totalBytes += stat.size;
+          if (totalBytes > MAX_ZIP_RAW_BYTES) {
+            throw new Error('Selected files exceed the 512 MB ZIP bundle limit.');
+          }
+          zipEntries.push({
+            relPath: allocateUniqueName(cleanRelativePath),
+            fullPath: targetReal,
+          });
+        }
+      }
+
+      if (zipEntries.length === 0) {
+        res.status(400).json({ error: 'No valid files selected for ZIP download.' });
+        return;
+      }
+
+      const zipBuf = buildZipFromFileList(zipEntries);
+      const safeLabel = sanitizeFilename(found.share.label || 'shared-folder').replace(/\s+/g, '-');
+      const zipFilename = `${safeLabel}-files.zip`;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Length', String(zipBuf.length));
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${zipFilename}"; filename*=UTF-8''${encodeURIComponent(zipFilename)}`
+      );
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not build ZIP download.',
+      });
+    } finally {
+      for (const tempPath of tempSpoolFiles) {
+        fs.promises.unlink(tempPath).catch(() => {});
+      }
+    }
+  });
+
+  app.get('/api/host-shares/:id/local-path', requireHostOrigin, async (req, res) => {
+    const desktopSecret = (process.env.LOCALBRIDGE_DESKTOP_IPC_SECRET || '').trim();
+    const providedSecret = String(req.headers['x-localbridge-desktop-secret'] || '').trim();
+    if (!desktopSecret || !constantTimeEqualToken(desktopSecret, providedSecret)) {
+      res.status(403).json({ error: 'Desktop drag helper access denied.' });
+      return;
+    }
+
+    const found = findShareById(req.params.id);
+    if (!found || found.share.sourceKind === 'remote-agent') {
+      res.status(404).json({ error: 'Local host share file not found.' });
+      return;
+    }
+
+    const rawRel = typeof req.query.path === 'string' ? req.query.path : '';
+    try {
+      const { targetReal } = await resolveHostShareTarget(found.share, rawRel, 'file');
+      res.json({ filePath: targetReal });
     } catch (err) {
       res.status(404).json({
         error: err instanceof Error ? err.message : 'Host file not found.',

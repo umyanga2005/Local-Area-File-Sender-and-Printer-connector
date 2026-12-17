@@ -6,10 +6,12 @@ const {
   Menu,
   Tray,
   dialog,
+  ipcMain,
   nativeImage,
   shell,
 } = require('electron');
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -18,10 +20,12 @@ const path = require('node:path');
 const PORT = Number(process.env.PORT) || 3000;
 const APP_URL = `http://127.0.0.1:${PORT}`;
 const startHidden = process.argv.includes('--hidden');
+const DESKTOP_IPC_SECRET = crypto.randomBytes(24).toString('hex');
 
 let mainWindow = null;
 let tray = null;
 let serverProcess = null;
+let serverExitCode = null;
 let isQuitting = false;
 let spawnOwnedServer = false;
 let desktopPrefs = { autoStartAtLogin: true };
@@ -142,9 +146,58 @@ async function waitForBackend(timeoutMs = 25000) {
     if (await checkHealth()) {
       return true;
     }
+    if (spawnOwnedServer && serverExitCode !== null && !serverProcess) {
+      return false;
+    }
     await new Promise((r) => setTimeout(r, 350));
   }
   return false;
+}
+
+function resolveHostShareFilePathFromState(shareId, relativePath) {
+  try {
+    if (!shareId || !relativePath || relativePath.includes('\0')) return null;
+    const stateFile = path.join(app.getPath('userData'), 'state.json');
+    if (!fs.existsSync(stateFile)) return null;
+    const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const shares = Array.isArray(parsed?.hostShares) ? parsed.hostShares : [];
+    const share = shares.find(
+      (s) => s && s.id === shareId && s.sourceKind !== 'remote-agent' && typeof s.rootPath === 'string'
+    );
+    if (!share) return null;
+
+    const cleanRel = String(relativePath).replace(/\\/g, '/').trim();
+    if (!cleanRel || path.isAbsolute(cleanRel) || /^[a-zA-Z]:/.test(cleanRel)) return null;
+    const segments = cleanRel.split('/').filter((seg) => seg.length > 0 && seg !== '.');
+    if (segments.length === 0 || segments.some((seg) => seg === '..')) return null;
+
+    const rootReal = fs.realpathSync(share.rootPath);
+    const candidate = path.resolve(rootReal, ...segments);
+    const prefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+    if (!candidate.startsWith(prefix)) return null;
+
+    const targetReal = fs.realpathSync(candidate);
+    if (!targetReal.startsWith(prefix)) return null;
+    const st = fs.statSync(targetReal);
+    if (!st.isFile()) return null;
+    return targetReal;
+  } catch {
+    return null;
+  }
+}
+
+let cachedDragIcon = null;
+function getSyncDragIcon() {
+  if (cachedDragIcon && !cachedDragIcon.isEmpty()) return cachedDragIcon;
+  const fallbackPath = getWindowIconPath();
+  if (fallbackPath) {
+    const icon = nativeImage.createFromPath(fallbackPath);
+    if (!icon.isEmpty()) {
+      cachedDragIcon = icon.resize({ width: 48, height: 48 });
+      return cachedDragIcon;
+    }
+  }
+  return nativeImage.createEmpty();
 }
 
 async function startBackendIfNeeded() {
@@ -165,8 +218,17 @@ async function startBackendIfNeeded() {
   const logFile = path.join(userDataDir, 'server.log');
   const logFd = fs.openSync(logFile, 'a');
 
+  const basePath = process.env.PATH || '';
+  const macExtraPath =
+    process.platform === 'darwin'
+      ? '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+      : '';
+
   const childEnv = {
     ...process.env,
+    PATH: macExtraPath && !basePath.includes('/opt/homebrew/bin')
+      ? `${macExtraPath}:${basePath}`
+      : basePath,
     ELECTRON_RUN_AS_NODE: '1',
     NODE_ENV: 'production',
     PORT: String(PORT),
@@ -175,9 +237,11 @@ async function startBackendIfNeeded() {
     LOCALBRIDGE_DATA_DIR: userDataDir,
     LOCALBRIDGE_RESOURCES_DIR: resourcesRoot,
     LOCALBRIDGE_WEB_ROOT: path.join(resourcesRoot, 'dist'),
+    LOCALBRIDGE_DESKTOP_IPC_SECRET: DESKTOP_IPC_SECRET,
   };
 
   spawnOwnedServer = true;
+  serverExitCode = null;
   serverProcess = spawn(process.execPath, [serverEntry], {
     cwd: resourcesRoot,
     env: childEnv,
@@ -190,6 +254,7 @@ async function startBackendIfNeeded() {
     } catch {
       // ignore
     }
+    serverExitCode = typeof code === 'number' ? code : -1;
     serverProcess = null;
     // Code 0 while app isn't manually quitting indicates an intentional self-update handoff
     if (!isQuitting && code === 0) {
@@ -288,6 +353,7 @@ function createMainWindow() {
     autoHideMenuBar: true,
     icon: iconPath,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -317,14 +383,41 @@ function createMainWindow() {
 
 app.whenReady().then(async () => {
   try {
+    ipcMain.on('localbridge:start-native-drag-sync', (event, payload) => {
+      try {
+        const shareId = typeof payload?.shareId === 'string' ? payload.shareId : '';
+        const relativePath =
+          typeof payload?.relativePath === 'string' ? payload.relativePath : '';
+        const filePath = resolveHostShareFilePathFromState(shareId, relativePath);
+        if (!filePath) {
+          event.returnValue = false;
+          return;
+        }
+        event.sender.startDrag({ file: filePath, icon: getSyncDragIcon() });
+        event.returnValue = true;
+      } catch {
+        event.returnValue = false;
+      }
+    });
+
     desktopPrefs = loadDesktopPrefs();
     applyAutoStart(desktopPrefs.autoStartAtLogin);
 
     const ready = await startBackendIfNeeded();
     if (!ready) {
+      let logTail = '';
+      try {
+        const logPath = path.join(app.getPath('userData'), 'server.log');
+        if (fs.existsSync(logPath)) {
+          const text = fs.readFileSync(logPath, 'utf8').trim();
+          logTail = text.split(/\r?\n/).slice(-8).join('\n');
+        }
+      } catch {
+        // ignore log read failure
+      }
       dialog.showErrorBox(
         'DragonGroup LocalBridge LAN',
-        `The local server did not respond on port ${PORT}. Check logs inside:\n${app.getPath('userData')}`
+        `The local server did not respond on port ${PORT}. Check logs inside:\n${app.getPath('userData')}${logTail ? `\n\nRecent log:\n${logTail}` : ''}`
       );
       isQuitting = true;
       app.quit();

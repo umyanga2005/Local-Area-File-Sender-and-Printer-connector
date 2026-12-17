@@ -106,6 +106,8 @@ class HostShare {
     required this.addedByDevice,
     required this.createdAt,
     required this.exists,
+    this.sourceKind = 'host',
+    this.machineName,
   });
 
   final String id;
@@ -114,6 +116,8 @@ class HostShare {
   final String addedByDevice;
   final String createdAt;
   final bool exists;
+  final String sourceKind;
+  final String? machineName;
 
   factory HostShare.fromJson(Map<String, dynamic> json) {
     return HostShare(
@@ -123,6 +127,8 @@ class HostShare {
       addedByDevice: (json['addedByDevice'] as String?) ?? 'Host',
       createdAt: (json['createdAt'] as String?) ?? '',
       exists: json['exists'] != false,
+      sourceKind: (json['sourceKind'] as String?) ?? 'host',
+      machineName: json['machineName'] as String?,
     );
   }
 }
@@ -171,6 +177,7 @@ class HostFileEntry {
     required this.mimeType,
     required this.extension,
     required this.category,
+    this.mediaToken,
   });
 
   final String shareId;
@@ -181,6 +188,7 @@ class HostFileEntry {
   final String mimeType;
   final String extension;
   final String category;
+  final String? mediaToken;
 
   factory HostFileEntry.fromJson(Map<String, dynamic> json) {
     return HostFileEntry(
@@ -192,6 +200,7 @@ class HostFileEntry {
       mimeType: (json['mimeType'] as String?) ?? 'application/octet-stream',
       extension: (json['extension'] as String?) ?? 'file',
       category: (json['category'] as String?) ?? 'other',
+      mediaToken: json['mediaToken'] as String?,
     );
   }
 }

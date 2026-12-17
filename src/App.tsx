@@ -64,6 +64,7 @@ export default function App() {
     unlinkHostShare,
     browseHostShare,
     downloadHostFile,
+    downloadHostFilesZip,
     fetchHostPreviewBlobUrl,
     rescanPrinters,
     addNetworkPrinter,
@@ -285,16 +286,25 @@ export default function App() {
     <div
       className="min-h-screen bg-[#060B18] text-slate-100 flex overflow-x-hidden"
       onDragEnter={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
+        const types = Array.from(e.dataTransfer?.types || []);
+        if (types.includes('application/x-localbridge-file')) return;
+        if (types.includes('Files')) {
           setWindowDragging(true);
         }
       }}
       onDragOver={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
+        const types = Array.from(e.dataTransfer?.types || []);
+        if (types.includes('application/x-localbridge-file')) return;
+        if (types.includes('Files')) {
           e.preventDefault();
         }
       }}
       onDrop={(e) => {
+        const types = Array.from(e.dataTransfer?.types || []);
+        if (types.includes('application/x-localbridge-file')) {
+          setWindowDragging(false);
+          return;
+        }
         if (e.dataTransfer?.files?.length) {
           e.preventDefault();
           setWindowDragging(false);
@@ -704,6 +714,7 @@ export default function App() {
               onUnlinkHostShare={unlinkHostShare}
               onBrowseHostShare={browseHostShare}
               onDownloadHostFile={downloadHostFile}
+              onDownloadHostFilesZip={downloadHostFilesZip}
               onPreviewHostFile={(file, shareLabel) =>
                 setPreviewTarget({ kind: 'host', file, shareLabel })
               }

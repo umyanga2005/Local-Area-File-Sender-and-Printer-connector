@@ -39,6 +39,8 @@ class LanApiClient {
     _sessionToken = null;
   }
 
+  Map<String, String> get authHeadersMap => _authHeaders();
+
   Map<String, String> _authHeaders({Map<String, String>? extra}) {
     final map = <String, String>{};
     if (_sessionToken != null && _sessionToken!.isNotEmpty) {
@@ -300,6 +302,9 @@ class LanApiClient {
   Uri buildHostDownloadUri(HostFileEntry file, {bool inline = false}) {
     final params = <String, String>{'path': file.relativePath};
     if (inline) params['inline'] = '1';
+    if (file.mediaToken != null && file.mediaToken!.isNotEmpty) {
+      params['mt'] = file.mediaToken!;
+    }
     return Uri.parse(
       '$baseUrl/api/host-shares/${Uri.encodeComponent(file.shareId)}/download',
     ).replace(queryParameters: params);

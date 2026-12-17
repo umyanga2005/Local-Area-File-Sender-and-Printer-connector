@@ -51,10 +51,11 @@ function collectFiles(rootDir: string, currentDir: string, prefix: string): Arra
 }
 
 /**
- * Pure-Node PKZIP archive builder (DEFLATE) with zero external dependencies.
+ * Pure-Node PKZIP archive builder (DEFLATE) from an explicit list of files.
  */
-export function buildZipFromDirectory(sourceDir: string, archiveRootName: string): Buffer {
-  const files = collectFiles(sourceDir, sourceDir, archiveRootName);
+export function buildZipFromFileList(
+  files: Array<{ relPath: string; fullPath: string }>
+): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
@@ -133,4 +134,12 @@ export function buildZipFromDirectory(sourceDir: string, archiveRootName: string
   eocd.writeUInt16LE(0, 20);
 
   return Buffer.concat([...localParts, centralBuffer, eocd]);
+}
+
+/**
+ * Pure-Node PKZIP archive builder (DEFLATE) with zero external dependencies.
+ */
+export function buildZipFromDirectory(sourceDir: string, archiveRootName: string): Buffer {
+  const files = collectFiles(sourceDir, sourceDir, archiveRootName);
+  return buildZipFromFileList(files);
 }

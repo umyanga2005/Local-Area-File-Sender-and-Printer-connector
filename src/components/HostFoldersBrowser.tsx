@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronRight,
   Download,
   Eye,
@@ -13,8 +14,11 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   HardDrive,
   Home,
+  LayoutGrid,
+  List,
   Printer,
   RefreshCw,
   Search,
@@ -35,6 +39,7 @@ import {
   formatRelativeTime,
   isPreviewableFile,
 } from '../utils/format.ts';
+import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 
 interface HostFoldersBrowserProps {
   hostShares: HostShare[];
@@ -54,25 +59,132 @@ interface HostFoldersBrowserProps {
   onUnlinkHostShare: (shareId: string) => Promise<void>;
   onBrowseHostShare: (shareId: string, relativePath?: string) => Promise<HostShareBrowseResult>;
   onDownloadHostFile: (file: HostFileEntry) => Promise<void>;
+  onDownloadHostFilesZip: (
+    shareId: string,
+    paths: string[],
+    shareLabel?: string
+  ) => Promise<void>;
   onPreviewHostFile: (file: HostFileEntry, shareLabel: string) => void;
   onPrintHostFile: (file: HostFileEntry) => void;
 }
 
-function renderCategoryIcon(category: FileCategory) {
+const VIEW_MODE_STORAGE_KEY = 'localbridge_host_view_mode';
+
+function readInitialViewMode(): 'grid' | 'list' {
+  if (typeof window === 'undefined') return 'grid';
+  try {
+    const saved = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    return saved === 'list' ? 'list' : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
+
+function isImageFile(file: HostFileEntry): boolean {
+  return (
+    file.category === 'image' ||
+    (file.mimeType || '').toLowerCase().startsWith('image/')
+  );
+}
+
+function buildHostMediaUrl(file: HostFileEntry, inline = false): string {
+  const params = new URLSearchParams({ path: file.relativePath });
+  if (inline) params.set('inline', '1');
+  if (file.mediaToken) params.set('mt', file.mediaToken);
+  return `/api/host-shares/${encodeURIComponent(file.shareId)}/download?${params.toString()}`;
+}
+
+function renderCategoryIcon(category: FileCategory, sizeClass = 'w-4 h-4') {
   switch (category) {
     case 'image':
-      return <FileImage className="w-4 h-4 text-blue-400 shrink-0" />;
+      return <FileImage className={`${sizeClass} text-blue-400 shrink-0`} />;
     case 'document':
-      return <FileText className="w-4 h-4 text-slate-400 shrink-0" />;
+      return <FileText className={`${sizeClass} text-slate-300 shrink-0`} />;
     case 'archive':
-      return <FileArchive className="w-4 h-4 text-amber-400 shrink-0" />;
+      return <FileArchive className={`${sizeClass} text-amber-400 shrink-0`} />;
     case 'media':
-      return <Film className="w-4 h-4 text-cyan-400 shrink-0" />;
+      return <Film className={`${sizeClass} text-cyan-400 shrink-0`} />;
     case 'executable':
-      return <FileCode2 className="w-4 h-4 text-emerald-400 shrink-0" />;
+      return <FileCode2 className={`${sizeClass} text-emerald-400 shrink-0`} />;
     default:
-      return <FileIcon className="w-4 h-4 text-slate-400 shrink-0" />;
+      return <FileIcon className={`${sizeClass} text-slate-400 shrink-0`} />;
   }
+}
+
+function GridImageThumbnail({
+  src,
+  alt,
+  extension,
+}: {
+  src: string;
+  alt: string;
+  extension: string;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setLoaded(false);
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-[#081020] text-slate-400">
+        <FileImage className="w-9 h-9 text-blue-400/80" />
+        <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+          {extension || 'IMG'}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full h-full bg-[#081020] overflow-hidden">
+      {!loaded && (
+        <div className="absolute inset-0 bg-[#101C36] animate-pulse" />
+      )}
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        decoding="async"
+        draggable={false}
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={`w-full h-full object-cover transition-all duration-200 group-hover:scale-[1.03] ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#060B18]/75 via-[#060B18]/25 to-transparent pointer-events-none" />
+    </div>
+  );
+}
+
+function ListImageThumbnail({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return <FileImage className="w-4 h-4 text-blue-400 shrink-0" />;
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="w-9 h-9 rounded-md object-cover border border-[#1E3054] bg-[#081020] shrink-0"
+    />
+  );
 }
 
 export function HostFoldersBrowser({
@@ -85,6 +197,7 @@ export function HostFoldersBrowser({
   onUnlinkHostShare,
   onBrowseHostShare,
   onDownloadHostFile,
+  onDownloadHostFilesZip,
   onPreviewHostFile,
   onPrintHostFile,
 }: HostFoldersBrowserProps) {
@@ -94,6 +207,10 @@ export function HostFoldersBrowser({
   const [loadingBrowse, setLoadingBrowse] = useState(false);
   const [search, setSearch] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(readInitialViewMode);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
+  const [zippingDownload, setZippingDownload] = useState(false);
+  const [lightboxIndex, setLightboxIndex] = useState<number>(-1);
 
   // Link Folder modal state
   const [linkModalOpen, setLinkModalOpen] = useState(false);
@@ -105,6 +222,15 @@ export function HostFoldersBrowser({
   const [loadingPicker, setLoadingPicker] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
+
+  const updateViewMode = useCallback((mode: 'grid' | 'list') => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }, []);
 
   const shareCapableAgents = useMemo(
     () => devices.filter((d) => d.kind === 'print-bridge'),
@@ -120,6 +246,8 @@ export function HostFoldersBrowser({
     async (shareId: string, relPath = '') => {
       setLoadingBrowse(true);
       setActionError(null);
+      setSelectedPaths(new Set());
+      setLightboxIndex(-1);
       try {
         const res = await onBrowseHostShare(shareId, relPath);
         setBrowseData(res);
@@ -140,12 +268,16 @@ export function HostFoldersBrowser({
       setSelectedShareId(null);
       setCurrentRelPath('');
       setBrowseData(null);
+      setSelectedPaths(new Set());
+      setLightboxIndex(-1);
     }
   }, [hostShares, selectedShareId]);
 
   const openShare = (shareId: string) => {
     setSelectedShareId(shareId);
     setSearch('');
+    setSelectedPaths(new Set());
+    setLightboxIndex(-1);
     void loadShareDir(shareId, '');
   };
 
@@ -157,6 +289,8 @@ export function HostFoldersBrowser({
         setSelectedShareId(null);
         setBrowseData(null);
         setCurrentRelPath('');
+        setSelectedPaths(new Set());
+        setLightboxIndex(-1);
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to unlink folder.');
@@ -247,6 +381,116 @@ export function HostFoldersBrowser({
     );
   }, [browseData, search]);
 
+  const imageFiles = useMemo(
+    () => filteredFiles.filter(isImageFile),
+    [filteredFiles]
+  );
+
+  const selectedFilesList = useMemo(() => {
+    if (!browseData || selectedPaths.size === 0) return [];
+    return browseData.files.filter((f) => selectedPaths.has(f.relativePath));
+  }, [browseData, selectedPaths]);
+
+  const selectedTotalBytes = useMemo(
+    () => selectedFilesList.reduce((sum, f) => sum + f.sizeBytes, 0),
+    [selectedFilesList]
+  );
+
+  const toggleFileSelection = useCallback((relativePath: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(relativePath)) {
+        next.delete(relativePath);
+      } else {
+        next.add(relativePath);
+      }
+      return next;
+    });
+  }, []);
+
+  const selectAllFiltered = useCallback(() => {
+    setSelectedPaths(new Set(filteredFiles.map((f) => f.relativePath)));
+  }, [filteredFiles]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedPaths(new Set());
+  }, []);
+
+  const handleBulkDownload = async () => {
+    if (!activeShare || selectedFilesList.length === 0) return;
+    setActionError(null);
+    if (selectedFilesList.length === 1) {
+      try {
+        await onDownloadHostFile(selectedFilesList[0]);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Download failed.');
+      }
+      return;
+    }
+    setZippingDownload(true);
+    try {
+      await onDownloadHostFilesZip(
+        activeShare.id,
+        selectedFilesList.map((f) => f.relativePath),
+        activeShare.label
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to build ZIP archive.'
+      );
+    } finally {
+      setZippingDownload(false);
+    }
+  };
+
+  const openFileItem = (file: HostFileEntry) => {
+    if (!activeShare) return;
+    if (isImageFile(file)) {
+      const idx = imageFiles.findIndex(
+        (img) => img.relativePath === file.relativePath
+      );
+      if (idx >= 0) {
+        setLightboxIndex(idx);
+        return;
+      }
+    }
+    if (isPreviewableFile(file.mimeType, file.extension)) {
+      onPreviewHostFile(file, activeShare.label);
+    } else {
+      void onDownloadHostFile(file);
+    }
+  };
+
+  const handleFileDragStart = useCallback(
+    (e: React.DragEvent, file: HostFileEntry) => {
+      if (
+        activeShare?.sourceKind !== 'remote-agent' &&
+        window.localbridgeDesktop?.startNativeFileDragSync?.({
+          shareId: file.shareId,
+          relativePath: file.relativePath,
+        })
+      ) {
+        e.preventDefault();
+        return;
+      }
+
+      if (!e.dataTransfer) return;
+      const absUrl = new URL(
+        buildHostMediaUrl(file, false),
+        window.location.origin
+      ).toString();
+      const safeName = file.name.replace(/[:/\\]/g, '_');
+      const mime = file.mimeType || 'application/octet-stream';
+
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('application/x-localbridge-file', '1');
+      e.dataTransfer.setData('DownloadURL', `${mime}:${safeName}:${absUrl}`);
+      e.dataTransfer.setData('text/uri-list', absUrl);
+      e.dataTransfer.setData('text/plain', absUrl);
+    },
+    [activeShare]
+  );
+
   return (
     <div className="space-y-6">
       {/* Zero-Copy Explanation & Link Action Card */}
@@ -260,8 +504,7 @@ export function HostFoldersBrowser({
               Shared Disk Folders ({hostHostname} &amp; Connected Share PCs)
             </h2>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Browse, preview, download, and direct-print folders from the host or any Print
-              Bridge Share PC with zero duplicate copies
+              Browse, preview images inline, drag files to desktop or windows, download ZIP bundles, and direct-print
               <span aria-hidden="true"> · </span>
               Read-only for LAN devices
             </p>
@@ -300,8 +543,8 @@ export function HostFoldersBrowser({
               </h3>
               <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
                 {isHostClient
-                  ? `Link a folder from ${hostHostname} (such as Downloads, ISOs, or Media) to stream files directly to every device on your network with zero duplicate copies.`
-                  : `Folders shared from ${hostHostname} will appear here for read-only browsing, previewing, downloading, and printing.`}
+                  ? `Link a folder from ${hostHostname} (such as Downloads, Photos, ISOs, or Media) to browse thumbnails and stream files directly to every device on your network.`
+                  : `Folders shared from ${hostHostname} will appear here for read-only browsing, inline image viewing, downloading, and printing.`}
               </p>
               {isHostClient && (
                 <button
@@ -342,13 +585,14 @@ export function HostFoldersBrowser({
                         </span>
                         <span aria-hidden="true"> · </span>
                         Read-only stream
-                        {share.managedByAgent && (
-                          <span> · Bridge --share</span>
-                        )}
+                        {share.managedByAgent && <span> · Bridge --share</span>}
                         {share.exists === false && (
                           <span className="text-amber-400">
                             {' '}
-                            · {share.sourceKind === 'remote-agent' ? 'Share PC offline' : 'Folder unavailable'}
+                            ·{' '}
+                            {share.sourceKind === 'remote-agent'
+                              ? 'Share PC offline'
+                              : 'Folder unavailable'}
                           </span>
                         )}
                       </div>
@@ -383,8 +627,8 @@ export function HostFoldersBrowser({
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Breadcrumb & Search Toolbar */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+          {/* Breadcrumb, Grid/List Toggle & Search Toolbar */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 sm:gap-4">
             <div className="flex flex-wrap items-center gap-1.5 text-sm">
               <button
                 type="button"
@@ -393,8 +637,10 @@ export function HostFoldersBrowser({
                   setBrowseData(null);
                   setCurrentRelPath('');
                   setSearch('');
+                  setSelectedPaths(new Set());
+                  setLightboxIndex(-1);
                 }}
-                className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-white rounded-md transition-colors whitespace-nowrap"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-[#0D182E] border border-[#1E3054] hover:text-white rounded-lg transition-colors whitespace-nowrap"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>All Host Folders</span>
@@ -406,7 +652,7 @@ export function HostFoldersBrowser({
                   <button
                     type="button"
                     onClick={() => void loadShareDir(activeShare.id, crumb.relativePath)}
-                    className={`min-h-[36px] px-2.5 py-1 text-xs rounded-md transition-colors truncate max-w-[160px] sm:max-w-[180px] ${
+                    className={`min-h-[38px] px-2.5 py-1 text-xs rounded-lg transition-colors truncate max-w-[160px] sm:max-w-[200px] ${
                       idx === browseData.breadcrumbs.length - 1
                         ? 'font-semibold text-blue-300 bg-[#11203D] border border-[#1E3054]'
                         : 'text-slate-300 hover:text-white'
@@ -418,7 +664,43 @@ export function HostFoldersBrowser({
               ))}
             </div>
 
-            <div className="flex items-center gap-2.5 w-full lg:w-auto">
+            <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto">
+              {/* Grid / List View Segmented Toggle */}
+              <div
+                role="group"
+                aria-label="Folder view layout"
+                className="inline-flex items-center p-1 bg-[#0D182E] border border-[#1E3054] rounded-lg shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => updateViewMode('grid')}
+                  aria-pressed={viewMode === 'grid'}
+                  title="Grid view with large image thumbnails"
+                  className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === 'grid'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Grid</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateViewMode('list')}
+                  aria-pressed={viewMode === 'list'}
+                  title="Compact list view"
+                  className={`min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    viewMode === 'list'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>List</span>
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => void loadShareDir(activeShare.id, currentRelPath)}
@@ -428,7 +710,8 @@ export function HostFoldersBrowser({
               >
                 <RefreshCw className={`w-4 h-4 ${loadingBrowse ? 'animate-spin' : ''}`} />
               </button>
-              <div className="relative flex-1 sm:w-64 sm:flex-initial">
+
+              <div className="relative flex-1 sm:w-60 sm:flex-initial">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="search"
@@ -439,6 +722,7 @@ export function HostFoldersBrowser({
                   className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm bg-[#0D182E] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
+
               {isHostClient && !activeShare.managedByAgent && (
                 <button
                   type="button"
@@ -453,10 +737,87 @@ export function HostFoldersBrowser({
             </div>
           </div>
 
-          {/* Folder Contents Table */}
-          <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden">
-            {loadingBrowse ? (
-              <div className="divide-y divide-[#1E3054]">
+          {/* Multi-Select & Drag Hint Row */}
+          {selectedPaths.size > 0 ? (
+            <div className="rounded-xl border border-blue-500/60 bg-[#0D182E] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-slate-200 tabular-nums">
+                <span className="font-semibold text-blue-300">
+                  {selectedPaths.size} selected
+                </span>
+                <span aria-hidden="true"> · </span>
+                <span className="font-mono text-slate-300">
+                  {formatBytes(selectedTotalBytes)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedPaths.size < filteredFiles.length && (
+                  <button
+                    type="button"
+                    onClick={selectAllFiltered}
+                    className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Select All ({filteredFiles.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearSelection}
+                  className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white rounded-lg hover:bg-[#11203D] transition-colors whitespace-nowrap"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  disabled={zippingDownload}
+                  onClick={() => void handleBulkDownload()}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {zippingDownload
+                      ? 'Building ZIP...'
+                      : selectedFilesList.length === 1
+                        ? 'Download File'
+                        : `Download ZIP (${selectedFilesList.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            filteredFiles.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-0.5 tabular-nums">
+                <span>
+                  {filteredFolders.length > 0 &&
+                    `${filteredFolders.length} folder${filteredFolders.length === 1 ? '' : 's'} · `}
+                  {filteredFiles.length} file{filteredFiles.length === 1 ? '' : 's'}
+                  {imageFiles.length > 0 && ` · ${imageFiles.length} image${imageFiles.length === 1 ? '' : 's'}`}
+                </span>
+                <span className="hidden md:inline text-slate-400">
+                  Drag any file out to Desktop, folder, or another window · Select multiple for ZIP
+                </span>
+              </div>
+            )
+          )}
+
+          {/* Folder Contents: Loading / Empty / Grid View / List View */}
+          {loadingBrowse ? (
+            viewMode === 'grid' ? (
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((tile) => (
+                  <div
+                    key={tile}
+                    className="rounded-xl border border-[#1E3054] bg-[#0D182E] overflow-hidden animate-pulse"
+                  >
+                    <div className="aspect-[4/3] bg-[#11203D]" />
+                    <div className="p-3 space-y-2">
+                      <div className="h-3.5 bg-[#11203D] rounded w-3/4" />
+                      <div className="h-3 bg-[#11203D] rounded w-1/2" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl divide-y divide-[#1E3054]">
                 {[1, 2, 3].map((row) => (
                   <div
                     key={row}
@@ -467,225 +828,523 @@ export function HostFoldersBrowser({
                   </div>
                 ))}
               </div>
-            ) : filteredFolders.length === 0 && filteredFiles.length === 0 ? (
-              <div className="px-6 py-12 text-center">
-                <Folder className="w-9 h-9 text-slate-600 mx-auto mb-3" />
-                <h3 className="text-sm font-semibold text-slate-100">
-                  {search.trim() ? 'No matching items in this folder' : 'This folder is empty'}
-                </h3>
-                <p className="text-sm text-slate-400 mt-1">
-                  {search.trim()
-                    ? 'Try clearing the search box.'
-                    : 'Files added to this folder on the host computer appear here automatically.'}
-                </p>
-              </div>
-            ) : (
-              <>
-                {/* Mobile & Portrait Tablet Cards */}
-                <div className="md:hidden divide-y divide-[#1E3054]">
+            )
+          ) : filteredFolders.length === 0 && filteredFiles.length === 0 ? (
+            <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl px-6 py-12 text-center">
+              <Folder className="w-9 h-9 text-slate-600 mx-auto mb-3" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                {search.trim() ? 'No matching items in this folder' : 'This folder is empty'}
+              </h3>
+              <p className="text-sm text-slate-400 mt-1">
+                {search.trim()
+                  ? 'Try clearing the search box.'
+                  : 'Files added to this folder on the source computer appear here automatically.'}
+              </p>
+            </div>
+          ) : viewMode === 'grid' ? (
+            <div className="space-y-4">
+              {/* Subfolders Grid */}
+              {filteredFolders.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
                   {filteredFolders.map((folder) => (
                     <button
                       key={folder.relativePath}
                       type="button"
-                      onClick={() =>
-                        void loadShareDir(activeShare.id, folder.relativePath)
-                      }
-                      className="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-[#11203D]/60 transition-colors min-h-[56px]"
+                      onClick={() => void loadShareDir(activeShare.id, folder.relativePath)}
+                      className="min-h-[60px] px-4 py-3 rounded-xl border border-[#1E3054] bg-[#0D182E] hover:bg-[#11203D] hover:border-blue-500/60 flex items-center justify-between gap-3 text-left transition-colors"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <Folder className="w-4 h-4 text-blue-400 shrink-0" />
+                        <Folder className="w-5 h-5 text-blue-400 shrink-0" />
                         <div className="min-w-0">
                           <div className="text-sm font-medium text-slate-100 truncate">
                             {folder.name}
                           </div>
-                          <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                          <div className="text-xs text-slate-400 tabular-nums mt-0.5">
                             Folder · {formatRelativeTime(folder.modifiedAt)}
                           </div>
                         </div>
                       </div>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
                     </button>
                   ))}
+                </div>
+              )}
 
+              {/* Files Grid with Large Inline Image Thumbnails & Drag-Out */}
+              {filteredFiles.length > 0 && (
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
                   {filteredFiles.map((file) => {
+                    const isImg = isImageFile(file);
                     const previewable = isPreviewableFile(file.mimeType, file.extension);
+                    const isSelected = selectedPaths.has(file.relativePath);
+                    const inlineUrl = buildHostMediaUrl(file, true);
+
                     return (
-                      <div key={file.relativePath} className="p-4 space-y-3">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <div className="mt-0.5">{renderCategoryIcon(file.category)}</div>
+                      <div
+                        key={file.relativePath}
+                        draggable
+                        onDragStart={(e) => handleFileDragStart(e, file)}
+                        className={`group rounded-xl border overflow-hidden flex flex-col transition-colors ${
+                          isSelected
+                            ? 'bg-[#11203D] border-blue-500'
+                            : 'bg-[#0D182E] border-[#1E3054] hover:border-blue-500/50'
+                        }`}
+                      >
+                        {/* Large Thumbnail / Visual Surface */}
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openFileItem(file)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openFileItem(file);
+                            }
+                          }}
+                          title={
+                            isImg
+                              ? `Click to view ${file.name} full screen, or drag out to folder`
+                              : previewable
+                                ? `Click to preview ${file.name}, or drag out to folder`
+                                : `Click to download ${file.name}, or drag out to folder`
+                          }
+                          className="relative aspect-[4/3] w-full bg-[#081020] border-b border-[#1E3054] cursor-pointer focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500"
+                        >
+                          {isImg ? (
+                            <GridImageThumbnail
+                              src={inlineUrl}
+                              alt={file.name}
+                              extension={file.extension}
+                            />
+                          ) : (
+                            <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-3">
+                              {renderCategoryIcon(file.category, 'w-10 h-10')}
+                              <span className="text-xs font-mono uppercase tracking-wider text-slate-400">
+                                {file.extension}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Multi-Select Checkbox Overlay (Top-Left) */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFileSelection(file.relativePath);
+                            }}
+                            aria-label={
+                              isSelected
+                                ? `Deselect ${file.name}`
+                                : `Select ${file.name}`
+                            }
+                            aria-pressed={isSelected}
+                            className="absolute top-1.5 left-1.5 z-10 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg focus:outline-none"
+                          >
+                            <span
+                              className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                                isSelected
+                                  ? 'bg-blue-600 border-blue-400 text-white'
+                                  : 'bg-[#060B18]/80 border-slate-500/80 text-transparent group-hover:border-slate-300'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </span>
+                          </button>
+
+                          {/* Subtle Drag Grip Cue (Top-Right, Desktop Hover) */}
+                          <span
+                            aria-hidden="true"
+                            title="Drag file to folder or window"
+                            className="hidden md:flex absolute top-2.5 right-2.5 z-10 w-6 h-6 items-center justify-center rounded bg-[#060B18]/75 text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+                          >
+                            <GripVertical className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+
+                        {/* Metadata & Actions */}
+                        <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
                           <div className="min-w-0">
-                            <div className="text-sm font-medium text-slate-100 break-words">
+                            <div
+                              onClick={() => openFileItem(file)}
+                              className="text-xs sm:text-sm font-medium text-slate-100 line-clamp-2 break-words cursor-pointer hover:text-blue-300 transition-colors"
+                              title={file.name}
+                            >
                               {file.name}
                             </div>
-                            <div className="text-xs text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                              <span>{categoryLabel(file.category)}</span>
-                              <span aria-hidden="true">·</span>
+                            <div className="text-[11px] sm:text-xs text-slate-400 mt-1 tabular-nums truncate">
                               <span className="font-mono uppercase">{file.extension}</span>
-                              <span aria-hidden="true">·</span>
+                              <span aria-hidden="true"> · </span>
                               <span className="font-mono text-slate-300">
                                 {formatBytes(file.sizeBytes)}
                               </span>
-                              <span aria-hidden="true">·</span>
-                              <span>{formatRelativeTime(file.modifiedAt)}</span>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          {previewable && (
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            {!isImg && previewable && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPreviewHostFile(file, activeShare.label);
+                                }}
+                                title="Preview file"
+                                aria-label={`Preview ${file.name}`}
+                                className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center px-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors shrink-0"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => onPreviewHostFile(file, activeShare.label)}
-                              className="flex-1 min-w-[90px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onPrintHostFile(file);
+                              }}
+                              title="Print over LAN"
+                              className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Preview</span>
+                              <Printer className="w-3.5 h-3.5 shrink-0" />
+                              <span className="hidden sm:inline">Print</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onPrintHostFile(file)}
-                            className="flex-1 min-w-[90px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>Print</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDownloadHostFile(file)}
-                            className="flex-1 min-w-[110px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Download</span>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onDownloadHostFile(file);
+                              }}
+                              title="Download file"
+                              className="flex-1 min-h-[38px] inline-flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" />
+                              <span className="hidden sm:inline">Save</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
                   })}
                 </div>
+              )}
+            </div>
+          ) : (
+            /* List View (Mobile Cards + Desktop Table) */
+            <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl overflow-hidden">
+              {/* Mobile & Portrait Tablet Cards */}
+              <div className="md:hidden divide-y divide-[#1E3054]">
+                {filteredFolders.map((folder) => (
+                  <button
+                    key={folder.relativePath}
+                    type="button"
+                    onClick={() =>
+                      void loadShareDir(activeShare.id, folder.relativePath)
+                    }
+                    className="w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-[#11203D]/60 transition-colors min-h-[56px]"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Folder className="w-4 h-4 text-blue-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-100 truncate">
+                          {folder.name}
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                          Folder · {formatRelativeTime(folder.modifiedAt)}
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+                ))}
 
-                {/* Desktop Table Layout */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
-                        <th className="py-3 px-5">Name</th>
-                        <th className="py-3 px-4">Type &amp; Size</th>
-                        <th className="py-3 px-4">Modified</th>
-                        <th className="py-3 px-5 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#1E3054] text-sm">
-                      {filteredFolders.map((folder) => (
-                        <tr
-                          key={folder.relativePath}
-                          className="hover:bg-[#11203D]/60 transition-colors"
+                {filteredFiles.map((file) => {
+                  const previewable = isPreviewableFile(file.mimeType, file.extension);
+                  const isImg = isImageFile(file);
+                  const isSelected = selectedPaths.has(file.relativePath);
+                  return (
+                    <div
+                      key={file.relativePath}
+                      draggable
+                      onDragStart={(e) => handleFileDragStart(e, file)}
+                      className={`p-4 space-y-3 ${isSelected ? 'bg-[#11203D]/70' : ''}`}
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleFileSelection(file.relativePath)}
+                          aria-label={
+                            isSelected ? `Deselect ${file.name}` : `Select ${file.name}`
+                          }
+                          className="min-h-[36px] min-w-[36px] -ml-1.5 flex items-center justify-center shrink-0"
                         >
-                          <td className="py-3 px-5 max-w-[340px]">
+                          <span
+                            className={`w-5 h-5 rounded border flex items-center justify-center ${
+                              isSelected
+                                ? 'bg-blue-600 border-blue-400 text-white'
+                                : 'bg-[#081020] border-slate-600 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                          </span>
+                        </button>
+                        {isImg ? (
+                          <button
+                            type="button"
+                            onClick={() => openFileItem(file)}
+                            className="shrink-0"
+                          >
+                            <ListImageThumbnail
+                              src={buildHostMediaUrl(file, true)}
+                              alt={file.name}
+                            />
+                          </button>
+                        ) : (
+                          <div className="mt-0.5">{renderCategoryIcon(file.category)}</div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div
+                            onClick={() => openFileItem(file)}
+                            className="text-sm font-medium text-slate-100 break-words cursor-pointer"
+                          >
+                            {file.name}
+                          </div>
+                          <div className="text-xs text-slate-400 mt-1 tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>{categoryLabel(file.category)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono uppercase">{file.extension}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-slate-300">
+                              {formatBytes(file.sizeBytes)}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatRelativeTime(file.modifiedAt)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {previewable && (
+                          <button
+                            type="button"
+                            onClick={() => openFileItem(file)}
+                            className="flex-1 min-w-[90px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Preview</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onPrintHostFile(file)}
+                          className="flex-1 min-w-[90px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Print</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onDownloadHostFile(file)}
+                          className="flex-1 min-w-[110px] min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table Layout */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#1E3054] bg-[#081020]/70 text-xs font-medium text-slate-400">
+                      <th className="py-3 pl-4 pr-2 w-10">
+                        {filteredFiles.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              selectedPaths.size === filteredFiles.length
+                                ? clearSelection()
+                                : selectAllFiltered()
+                            }
+                            aria-label="Toggle select all files"
+                            className="w-5 h-5 rounded border border-slate-600 bg-[#081020] flex items-center justify-center text-white"
+                          >
+                            {selectedPaths.size === filteredFiles.length &&
+                              filteredFiles.length > 0 && (
+                                <Check className="w-3.5 h-3.5 text-blue-400 stroke-[2.5]" />
+                              )}
+                          </button>
+                        )}
+                      </th>
+                      <th className="py-3 px-4">Name</th>
+                      <th className="py-3 px-4">Type &amp; Size</th>
+                      <th className="py-3 px-4">Modified</th>
+                      <th className="py-3 px-5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1E3054] text-sm">
+                    {filteredFolders.map((folder) => (
+                      <tr
+                        key={folder.relativePath}
+                        className="hover:bg-[#11203D]/60 transition-colors"
+                      >
+                        <td className="py-3 pl-4 pr-2" />
+                        <td className="py-3 px-4 max-w-[340px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void loadShareDir(activeShare.id, folder.relativePath)
+                            }
+                            className="flex items-center gap-3 min-w-0 text-left hover:text-blue-300 transition-colors"
+                          >
+                            <Folder className="w-4 h-4 text-blue-400 shrink-0" />
+                            <span className="font-medium text-slate-100 truncate">
+                              {folder.name}
+                            </span>
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
+                          Folder
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
+                          {formatRelativeTime(folder.modifiedAt)}
+                        </td>
+                        <td className="py-3 px-5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void loadShareDir(activeShare.id, folder.relativePath)
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                          >
+                            <span>Open</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+
+                    {filteredFiles.map((file) => {
+                      const previewable = isPreviewableFile(file.mimeType, file.extension);
+                      const isImg = isImageFile(file);
+                      const isSelected = selectedPaths.has(file.relativePath);
+                      return (
+                        <tr
+                          key={file.relativePath}
+                          draggable
+                          onDragStart={(e) => handleFileDragStart(e, file)}
+                          className={`transition-colors ${
+                            isSelected
+                              ? 'bg-[#11203D]/80'
+                              : 'hover:bg-[#11203D]/60'
+                          }`}
+                        >
+                          <td className="py-3 pl-4 pr-2">
                             <button
                               type="button"
-                              onClick={() =>
-                                void loadShareDir(activeShare.id, folder.relativePath)
+                              onClick={() => toggleFileSelection(file.relativePath)}
+                              aria-label={
+                                isSelected
+                                  ? `Deselect ${file.name}`
+                                  : `Select ${file.name}`
                               }
+                              className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
+                                isSelected
+                                  ? 'bg-blue-600 border-blue-400 text-white'
+                                  : 'bg-[#081020] border-slate-600 text-transparent hover:border-slate-400'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 max-w-[340px]">
+                            <button
+                              type="button"
+                              onClick={() => openFileItem(file)}
                               className="flex items-center gap-3 min-w-0 text-left hover:text-blue-300 transition-colors"
                             >
-                              <Folder className="w-4 h-4 text-blue-400 shrink-0" />
+                              {isImg ? (
+                                <ListImageThumbnail
+                                  src={buildHostMediaUrl(file, true)}
+                                  alt={file.name}
+                                />
+                              ) : (
+                                renderCategoryIcon(file.category)
+                              )}
                               <span className="font-medium text-slate-100 truncate">
-                                {folder.name}
+                                {file.name}
                               </span>
                             </button>
                           </td>
-                          <td className="py-3 px-4 text-xs text-slate-400 whitespace-nowrap">
-                            Folder
+                          <td className="py-3 px-4 text-xs text-slate-300 tabular-nums whitespace-nowrap">
+                            <span>{categoryLabel(file.category)}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span className="font-mono uppercase">{file.extension}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span className="font-mono">{formatBytes(file.sizeBytes)}</span>
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                            {formatRelativeTime(folder.modifiedAt)}
+                            {formatRelativeTime(file.modifiedAt)}
                           </td>
                           <td className="py-3 px-5 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void loadShareDir(activeShare.id, folder.relativePath)
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
-                            >
-                              <span>Open</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-
-                      {filteredFiles.map((file) => {
-                        const previewable = isPreviewableFile(file.mimeType, file.extension);
-                        return (
-                          <tr
-                            key={file.relativePath}
-                            className="hover:bg-[#11203D]/60 transition-colors"
-                          >
-                            <td className="py-3 px-5 max-w-[340px]">
-                              <div className="flex items-center gap-3 min-w-0">
-                                {renderCategoryIcon(file.category)}
-                                <span className="font-medium text-slate-100 truncate">
-                                  {file.name}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-xs text-slate-300 tabular-nums whitespace-nowrap">
-                              <span>{categoryLabel(file.category)}</span>
-                              <span aria-hidden="true"> · </span>
-                              <span className="font-mono uppercase">{file.extension}</span>
-                              <span aria-hidden="true"> · </span>
-                              <span className="font-mono">{formatBytes(file.sizeBytes)}</span>
-                            </td>
-                            <td className="py-3 px-4 text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                              {formatRelativeTime(file.modifiedAt)}
-                            </td>
-                            <td className="py-3 px-5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                {previewable && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onPreviewHostFile(file, activeShare.label)
-                                    }
-                                    title="Preview file"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
-                                  >
-                                    <Eye className="w-3.5 h-3.5" />
-                                    <span>Preview</span>
-                                  </button>
-                                )}
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {previewable && (
                                 <button
                                   type="button"
-                                  onClick={() => onPrintHostFile(file)}
-                                  title="Print over LAN"
+                                  onClick={() => openFileItem(file)}
+                                  title="Preview file"
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
                                 >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  <span>Print</span>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Preview</span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void onDownloadHostFile(file)}
-                                  title="Stream directly from host disk"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-md transition-colors whitespace-nowrap"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                  <span>Download</span>
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onPrintHostFile(file)}
+                                title="Print over LAN"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>Print</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void onDownloadHostFile(file)}
+                                title="Stream directly from host disk"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-200 bg-blue-950/70 border border-blue-800/60 hover:bg-blue-900/70 rounded-md transition-colors whitespace-nowrap"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
+      )}
+
+      {/* Full-Screen Image Lightbox */}
+      {activeShare && (
+        <ImageLightboxModal
+          images={imageFiles}
+          currentIndex={lightboxIndex}
+          shareLabel={activeShare.label}
+          getImageUrl={buildHostMediaUrl}
+          onDragStartFile={handleFileDragStart}
+          onClose={() => setLightboxIndex(-1)}
+          onChangeIndex={setLightboxIndex}
+          onPrint={onPrintHostFile}
+          onDownload={onDownloadHostFile}
+        />
       )}
 
       {/* Link Host Folder Modal (Path Input + In-App Host Directory Browser) */}
