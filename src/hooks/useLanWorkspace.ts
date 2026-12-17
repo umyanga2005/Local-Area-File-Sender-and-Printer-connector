@@ -8,6 +8,7 @@ import type {
   HostShareBrowseResult,
   MobileApkUpdateInfo,
   MobileAppStatus,
+  NetworkInterfaceInfo,
   PrintJob,
   PrinterTarget,
   SecurityStatus,
@@ -646,6 +647,36 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const downloadVaultFilesZip = useCallback(
+    async (fileIds: string[]) => {
+      const res = await fetch('/api/files/download-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ fileIds }),
+      });
+      if (!res.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(
+          res,
+          'Could not create Vault ZIP archive.'
+        ).catch(() => ({ error: 'Could not create Vault ZIP archive.' }));
+        throw new Error(errData.error || 'Could not create Vault ZIP archive.');
+      }
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/i);
+      const filename = match?.[1] || 'LocalBridge-Vault-Files.zip';
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+    },
+    [authHeaders]
+  );
+
   const fetchPreviewBlobUrl = useCallback(
     async (file: SharedFile): Promise<{ url: string; textContent?: string }> => {
       const res = await fetch(`/api/files/${file.id}/download?inline=1`, {
@@ -1270,6 +1301,83 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const updateFixedIpConfig = useCallback(
+    async (payload: {
+      fixedLocalIp?: string;
+      fixedPort?: number;
+      strictBindFixedIp?: boolean;
+      clear?: boolean;
+    }) => {
+      const res = await fetch('/api/security/fixed-ip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify(payload),
+      });
+      const data = await readJsonSafe<{
+        security?: SecurityStatus;
+        networkInterfaces?: NetworkInterfaceInfo[];
+        error?: string;
+      }>(res, 'Could not update Fixed Local IP configuration.');
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not update Fixed Local IP configuration.');
+      }
+      if (data.security) setSecurity(data.security);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              security: data.security || prev.security,
+              networkInterfaces: data.networkInterfaces || prev.networkInterfaces,
+            }
+          : prev
+      );
+      return data;
+    },
+    [authHeaders]
+  );
+
+  const downloadStaticIpScript = useCallback(
+    async (opts: {
+      osTarget: 'windows' | 'macos' | 'linux';
+      ip?: string;
+      netmask?: string;
+      gateway?: string;
+      iface?: string;
+    }) => {
+      const params = new URLSearchParams({ os: opts.osTarget });
+      if (opts.ip) params.set('ip', opts.ip);
+      if (opts.netmask) params.set('netmask', opts.netmask);
+      if (opts.gateway) params.set('gateway', opts.gateway);
+      if (opts.iface) params.set('iface', opts.iface);
+      const res = await fetch(`/api/security/static-ip-script?${params.toString()}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(
+          res,
+          'Could not generate static IP script.'
+        ).catch(() => ({ error: 'Could not generate static IP script.' }));
+        throw new Error(errData.error || 'Could not generate static IP script.');
+      }
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/i);
+      const fallbackExt =
+        opts.osTarget === 'windows' ? 'bat' : opts.osTarget === 'macos' ? 'command' : 'sh';
+      const filename = match?.[1] || `localbridge-static-ip.${fallbackExt}`;
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+    },
+    [authHeaders]
+  );
+
   const checkForUpdates = useCallback(async () => {
     const res = await fetch('/api/system/check-update', {
       method: 'POST',
@@ -1329,12 +1437,14 @@ export function useLanWorkspace() {
     uploads,
     bannerError,
     clearBannerError: () => setBannerError(null),
+    getAuthHeaders: authHeaders,
     unlockWithPin,
     uploadFiles,
     pauseUpload,
     resumeUpload,
     cancelUpload,
     downloadFile,
+    downloadVaultFilesZip,
     fetchPreviewBlobUrl,
     deleteFile,
     browseHostFilesystem,
@@ -1363,6 +1473,8 @@ export function useLanWorkspace() {
     updatePinConfig,
     updateWorkspaceSettings,
     toggleAutoSharePrinters,
+    updateFixedIpConfig,
+    downloadStaticIpScript,
     checkForUpdates,
     saveGitHubToken,
     applyUpdate,

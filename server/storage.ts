@@ -17,6 +17,9 @@ export interface PersistedSecurityConfig {
   maxFileSizeMb: number;
   githubToken?: string;
   autoSharePrinters: boolean;
+  fixedLocalIp?: string;
+  fixedPort?: number;
+  strictBindFixedIp?: boolean;
 }
 
 export interface PrinterGatewayConfig {
@@ -353,6 +356,18 @@ export function loadState(defaultHostName: string): PersistedState {
           typeof parsed.security?.autoSharePrinters === 'boolean'
             ? parsed.security.autoSharePrinters
             : true,
+        fixedLocalIp:
+          typeof parsed.security?.fixedLocalIp === 'string' &&
+          parsed.security.fixedLocalIp.trim().length > 0
+            ? parsed.security.fixedLocalIp.trim()
+            : undefined,
+        fixedPort:
+          typeof parsed.security?.fixedPort === 'number' &&
+          parsed.security.fixedPort >= 1024 &&
+          parsed.security.fixedPort <= 65535
+            ? Math.round(parsed.security.fixedPort)
+            : undefined,
+        strictBindFixedIp: Boolean(parsed.security?.strictBindFixedIp),
       },
     };
   } catch {

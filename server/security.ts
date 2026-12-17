@@ -221,6 +221,49 @@ export function verifyHostMediaToken(
   }
 }
 
+export function issueVaultMediaToken(fileId: string, ttlMs = 15 * 60 * 1000): string {
+  const now = Date.now();
+  const payload = Buffer.from(
+    JSON.stringify({
+      f: fileId,
+      iat: now,
+      exp: now + ttlMs,
+    })
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`vm:${payload}`)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyVaultMediaToken(token: string, fileId: string): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`vm:${payload}`)
+    .digest('base64url');
+  if (!constantTimeEqualToken(sig, expectedSig)) {
+    return false;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      f?: string;
+      iat?: number;
+      exp?: number;
+    };
+    if (!decoded.exp || decoded.exp < Date.now()) return false;
+    const minIat = revokedBeforeMs.get('all') || 0;
+    if ((decoded.iat || 0) < minIat) return false;
+    return decoded.f === fileId;
+  } catch {
+    return false;
+  }
+}
+
 export function issueAgentPairingToken(): string {
   const now = Date.now();
   for (const [k, exp] of agentPairingTokens.entries()) {

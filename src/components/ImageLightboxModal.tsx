@@ -5,39 +5,51 @@ import {
   Download,
   FileImage,
   Printer,
+  RefreshCw,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { HostFileEntry } from '../types.ts';
+import { acquirePriorityImageUrl, invalidateCachedImageUrl } from '../hooks/useQueuedThumbnail.ts';
 import { formatBytes } from '../utils/format.ts';
 
-interface ImageLightboxModalProps {
-  images: HostFileEntry[];
-  currentIndex: number;
-  shareLabel: string;
-  getImageUrl: (file: HostFileEntry, inline?: boolean) => string;
-  onDragStartFile?: (e: React.DragEvent, file: HostFileEntry) => void;
-  onClose: () => void;
-  onChangeIndex: (nextIndex: number) => void;
-  onPrint: (file: HostFileEntry) => void;
-  onDownload: (file: HostFileEntry) => Promise<void>;
+export interface LightboxImageItem {
+  name: string;
+  extension: string;
+  mimeType: string;
+  sizeBytes: number;
 }
 
-export function ImageLightboxModal({
+interface ImageLightboxModalProps<T extends LightboxImageItem> {
+  images: T[];
+  currentIndex: number;
+  shareLabel: string;
+  getImageUrl: (file: T, inline?: boolean) => string;
+  getAuthHeaders?: () => Record<string, string>;
+  onDragStartFile?: (e: React.DragEvent, file: T) => void;
+  onClose: () => void;
+  onChangeIndex: (nextIndex: number) => void;
+  onPrint: (file: T) => void;
+  onDownload: (file: T) => Promise<void>;
+}
+
+export function ImageLightboxModal<T extends LightboxImageItem>({
   images,
   currentIndex,
   shareLabel,
   getImageUrl,
+  getAuthHeaders,
   onDragStartFile,
   onClose,
   onChangeIndex,
   onPrint,
   onDownload,
-}: ImageLightboxModalProps) {
+}: ImageLightboxModalProps<T>) {
   const [zoomed, setZoomed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
   const touchStartXRef = useRef<number | null>(null);
 
   const isOpen = currentIndex >= 0 && currentIndex < images.length;
@@ -46,9 +58,49 @@ export function ImageLightboxModal({
 
   useEffect(() => {
     setZoomed(false);
-    setLoaded(false);
-    setFailed(false);
+    setRetryTick(0);
   }, [src]);
+
+  useEffect(() => {
+    if (!isOpen || !src) {
+      setObjectUrl(null);
+      setLoading(false);
+      setErrorMessage(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoading(true);
+    setErrorMessage(null);
+    setObjectUrl(null);
+
+    void acquirePriorityImageUrl(
+      src,
+      getAuthHeaders?.(),
+      controller.signal,
+      retryTick > 0
+    )
+      .then((resolved) => {
+        if (!controller.signal.aborted) {
+          setObjectUrl(resolved);
+          setLoading(false);
+          setErrorMessage(null);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setObjectUrl(null);
+        setLoading(false);
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to stream image inline.'
+        );
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [getAuthHeaders, isOpen, retryTick, src]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -78,6 +130,11 @@ export function ImageLightboxModal({
   const goNext = () => {
     if (images.length <= 1) return;
     onChangeIndex((currentIndex + 1) % images.length);
+  };
+
+  const handleRetry = () => {
+    if (src) invalidateCachedImageUrl(src);
+    setRetryTick((t) => t + 1);
   };
 
   return (
@@ -194,55 +251,66 @@ export function ImageLightboxModal({
           </button>
         )}
 
-        {!loaded && !failed && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        {loading && !errorMessage && (
+          <div className="flex flex-col items-center justify-center gap-3 pointer-events-none">
             <div className="w-10 h-10 rounded-full border-2 border-blue-500/30 border-t-blue-400 animate-spin" />
+            <span className="text-xs text-slate-400">Loading full preview...</span>
           </div>
         )}
 
-        {failed ? (
-          <div className="rounded-xl border border-[#1E3054] bg-[#0D182E] px-8 py-10 text-center max-w-sm">
+        {errorMessage ? (
+          <div className="rounded-xl border border-[#1E3054] bg-[#0D182E] px-8 py-9 text-center max-w-md">
             <FileImage className="w-12 h-12 text-slate-500 mx-auto mb-3" />
             <div className="text-sm font-semibold text-slate-100 break-words">
               {activeFile.name}
             </div>
-            <p className="text-xs text-slate-400 mt-1.5">
-              This browser cannot render .{activeFile.extension} inline. Download the file to view it locally.
+            <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+              {errorMessage}
             </p>
-            <button
-              type="button"
-              onClick={() => void onDownload(activeFile)}
-              className="mt-4 min-h-[44px] inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download File</span>
-            </button>
+            <p className="text-xs text-slate-400 mt-1">
+              Click Retry to re-stream `.{activeFile.extension}` or download it locally.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Retry Preview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDownload(activeFile)}
+                className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download File</span>
+              </button>
+            </div>
           </div>
-        ) : (
+        ) : objectUrl ? (
           <img
-            src={src}
+            src={objectUrl}
             alt={activeFile.name}
-            referrerPolicy="no-referrer"
             draggable={Boolean(onDragStartFile)}
             onDragStart={(e) => onDragStartFile?.(e, activeFile)}
-            onLoad={() => setLoaded(true)}
             onError={() => {
-              setLoaded(true);
-              setFailed(true);
+              setErrorMessage(
+                `This browser cannot render .${activeFile.extension} images inline.`
+              );
             }}
             onClick={(e) => {
               e.stopPropagation();
               setZoomed((z) => !z);
             }}
             className={`rounded-lg transition-opacity duration-150 ${
-              loaded ? 'opacity-100' : 'opacity-0'
-            } ${
               zoomed
                 ? 'max-w-none max-h-none cursor-zoom-out'
                 : 'max-w-full max-h-full object-contain cursor-zoom-in'
             }`}
           />
-        )}
+        ) : null}
 
         {images.length > 1 && (
           <button

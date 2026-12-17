@@ -17,7 +17,27 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolveInitialPort() {
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535) {
+    return envPort;
+  }
+  try {
+    const stateFile = path.join(app.getPath('userData'), 'state.json');
+    if (fs.existsSync(stateFile)) {
+      const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      const savedPort = Number(parsed?.security?.fixedPort);
+      if (Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535) {
+        return savedPort;
+      }
+    }
+  } catch {
+    // fallback to default 3000
+  }
+  return 3000;
+}
+
+const PORT = resolveInitialPort();
 const APP_URL = `http://127.0.0.1:${PORT}`;
 const startHidden = process.argv.includes('--hidden');
 const DESKTOP_IPC_SECRET = crypto.randomBytes(24).toString('hex');

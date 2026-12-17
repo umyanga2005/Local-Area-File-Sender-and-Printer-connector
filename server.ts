@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough, type Readable } from 'node:stream';
 import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
@@ -24,9 +26,15 @@ import type {
 import { generatePrintAgentScript } from './server/agentTemplate.ts';
 import { MdnsServiceResponder } from './server/mdns.ts';
 import {
+  buildStaticIpScript,
+  computeFixedIpStatus,
+  getLanInterfaceCandidatesSync,
   getLanInterfaces,
+  getPinnedDisplayInterfaces,
+  inferGatewayFromIp,
   isLocalHostAddress,
   normalizeClientIp,
+  type StaticIpScriptTarget,
 } from './server/network.ts';
 import { SYSTEM_OWNER } from './src/constants/branding.ts';
 import { buildZipFromDirectory, buildZipFromFileList } from './server/zipBuilder.ts';
@@ -91,11 +99,13 @@ import {
   issueHostMediaToken,
   issueSessionToken,
   issueSpoolTicket,
+  issueVaultMediaToken,
   revokeAllSessions,
   verifyAgentAuth,
   verifyHostMediaToken,
   verifyPin,
   verifySessionToken,
+  verifyVaultMediaToken,
 } from './server/security.ts';
 import {
   UPDATES_DIR,
@@ -113,9 +123,12 @@ import {
 
 dotenv.config();
 
-const PORT = Number(process.env.PORT) || 3000;
 const HOST_HOSTNAME = os.hostname();
 const state = loadState(HOST_HOSTNAME);
+const PORT = Number(process.env.PORT) || state.security.fixedPort || 3000;
+const EXPECTED_AGENT_PROTOCOL_VERSION = 2;
+let activeBindHost = '0.0.0.0';
+let activeBindWarning: string | undefined;
 
 let cachedOsPrinters: PrinterTarget[] = [];
 let osSpoolerAvailable = false;
@@ -155,6 +168,7 @@ interface WsSession {
   bridgedPrinters: PrinterTarget[];
   bridgedShares: HostShare[];
   remoteBrowseEnabled: boolean;
+  agentProtocolVersion?: number;
 }
 
 const sessions = new Map<string, WsSession>();
@@ -186,6 +200,12 @@ function getSecurityStatus(authenticated: boolean, isHostClient: boolean): Secur
     hostDisplayName: state.security.hostDisplayName,
     maxFileSizeMb: state.security.maxFileSizeMb,
     autoSharePrinters: state.security.autoSharePrinters !== false,
+    fixedLocalIp: state.security.fixedLocalIp,
+    fixedPort: state.security.fixedPort,
+    strictBindFixedIp: Boolean(state.security.strictBindFixedIp),
+    fixedIpStatus: isHostClient
+      ? computeFixedIpStatus(state.security, PORT, activeBindHost, activeBindWarning)
+      : undefined,
   };
 }
 
@@ -345,6 +365,8 @@ function buildConnectedDevices(): ConnectedDevice[] {
   const list: ConnectedDevice[] = [];
   for (const s of sessions.values()) {
     if (!s.authenticated) continue;
+    const protocolVersion =
+      s.kind === 'print-bridge' ? (s.agentProtocolVersion ?? 1) : undefined;
     list.push({
       clientId: s.clientId,
       deviceName: s.deviceName,
@@ -356,6 +378,11 @@ function buildConnectedDevices(): ConnectedDevice[] {
       lastHeartbeatAt: s.lastHeartbeatAt,
       bridgedPrintersCount:
         s.kind === 'print-bridge' ? s.bridgedPrinters.length : undefined,
+      protocolVersion,
+      outdatedAgent:
+        s.kind === 'print-bridge'
+          ? (protocolVersion ?? 1) < EXPECTED_AGENT_PROTOCOL_VERSION
+          : undefined,
     });
   }
   return list;
@@ -372,6 +399,8 @@ function buildHostSharesWithStatus(): HostShare[] {
   const liveAgentShares: HostShare[] = [];
   for (const s of sessions.values()) {
     if (s.kind === 'print-bridge' && s.authenticated) {
+      const protocolVersion = s.agentProtocolVersion ?? 1;
+      const outdated = protocolVersion < EXPECTED_AGENT_PROTOCOL_VERSION;
       for (const share of s.bridgedShares) {
         liveAgentShares.push({
           ...share,
@@ -379,6 +408,8 @@ function buildHostSharesWithStatus(): HostShare[] {
           machineName: share.machineName || s.deviceName,
           sourceKind: 'remote-agent',
           managedByAgent: true,
+          agentProtocolVersion: protocolVersion,
+          outdatedAgent: outdated,
         });
       }
     }
@@ -393,12 +424,18 @@ function buildHostSharesWithStatus(): HostShare[] {
       const dedupKey = `${machineKey}|${normalizeShareRootKey(share.rootPath)}`;
       seenRemoteKeys.add(dedupKey);
       const matched = findActivePrintBridgeSession(share.machineName || share.addedByDevice);
+      const protocolVersion = matched ? (matched.agentProtocolVersion ?? 1) : undefined;
       combined.push({
         ...share,
         sourceKind: 'remote-agent',
         machineName: share.machineName || share.addedByDevice,
         agentClientId: matched?.clientId,
         exists: Boolean(matched && matched.ws.readyState === WebSocket.OPEN),
+        agentProtocolVersion: protocolVersion,
+        outdatedAgent:
+          typeof protocolVersion === 'number'
+            ? protocolVersion < EXPECTED_AGENT_PROTOCOL_VERSION
+            : undefined,
       });
     } else {
       combined.push({
@@ -437,7 +474,12 @@ function findShareById(shareId: string): { share: HostShare; agent?: WsSession }
 
 async function syncMdnsServices(): Promise<void> {
   try {
-    const interfaces = await getLanInterfaces(PORT);
+    const allInterfaces = await getLanInterfaces(PORT, state.security.fixedLocalIp);
+    const pinnedIp = state.security.fixedLocalIp?.trim();
+    const pinnedMatch = pinnedIp
+      ? allInterfaces.find((iface) => iface.address === pinnedIp)
+      : undefined;
+    const interfaces = pinnedMatch ? [pinnedMatch] : allInterfaces;
     mdnsResponder.sync({
       port: PORT,
       hostName: state.security.hostDisplayName || HOST_HOSTNAME,
@@ -454,14 +496,23 @@ const githubTokenProvider: TokenProvider = {
   getSavedToken: () => state.security.githubToken,
 };
 
+function stampVaultMediaToken(file: SharedFile): SharedFile {
+  return {
+    ...file,
+    mediaToken: issueVaultMediaToken(file.id),
+  };
+}
+
 async function buildSnapshot(
   authenticated: boolean,
   isHostClient: boolean
 ): Promise<WorkspaceSnapshot> {
-  const networkInterfaces = isHostClient ? await getLanInterfaces(PORT) : [];
+  const networkInterfaces = isHostClient
+    ? await getPinnedDisplayInterfaces(PORT, state.security.fixedLocalIp)
+    : [];
   const mdns = mdnsResponder.getStatus();
   return {
-    files: state.files,
+    files: state.files.map(stampVaultMediaToken),
     hostShares: buildHostSharesWithStatus(),
     devices: isHostClient ? buildConnectedDevices() : [],
     printers: buildAllPrinters(),
@@ -776,16 +827,24 @@ async function startServer(): Promise<void> {
 
   interface PendingFileRelay {
     token: string;
-    onStream: (req: express.Request, res: express.Response) => void;
+    agentDeviceName: string;
+    outdatedAgent: boolean;
+    onStream: (
+      stream: Readable,
+      contentLengthHeader: string | undefined,
+      acknowledgeHttp: (statusCode?: number) => void
+    ) => void;
     onError: (err: Error) => void;
     timer: ReturnType<typeof setTimeout>;
+    wsStream?: PassThrough;
+    timeoutMs: number;
   }
   const pendingFileRelays = new Map<string, PendingFileRelay>();
 
   function sendBridgeRpc<T>(
     agent: WsSession,
     payload: Record<string, unknown>,
-    timeoutMs = 12_000
+    timeoutMs = 15_000
   ): Promise<T> {
     if (agent.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(
@@ -811,9 +870,13 @@ async function startServer(): Promise<void> {
     agent: WsSession,
     share: HostShare,
     relativePath: string,
-    onStream: (req: express.Request, res: express.Response) => void,
+    onStream: (
+      stream: Readable,
+      contentLengthHeader: string | undefined,
+      acknowledgeHttp: (statusCode?: number) => void
+    ) => void,
     onError: (err: Error) => void,
-    timeoutMs = 15_000
+    timeoutMs = 25_000
   ): void {
     if (agent.ws.readyState !== WebSocket.OPEN) {
       onError(new Error(`Workstation "${agent.deviceName}" is offline.`));
@@ -821,12 +884,34 @@ async function startServer(): Promise<void> {
     }
     const requestId = crypto.randomUUID();
     const token = crypto.randomBytes(16).toString('hex');
+    const outdatedAgent = (agent.agentProtocolVersion ?? 1) < EXPECTED_AGENT_PROTOCOL_VERSION;
+    const buildTimeoutError = () =>
+      new Error(
+        outdatedAgent
+          ? `Share PC "${agent.deviceName}" timed out streaming this file. Download and run the updated localbridge-print-agent.mjs on ${agent.deviceName} for WebSocket fallback streaming.`
+          : `Timed out streaming file from ${agent.deviceName}.`
+      );
+
     const timer = setTimeout(() => {
+      const entry = pendingFileRelays.get(requestId);
       pendingFileRelays.delete(requestId);
-      onError(new Error(`Timed out streaming file from ${agent.deviceName}.`));
+      const err = buildTimeoutError();
+      if (entry?.wsStream) {
+        entry.wsStream.destroy(err);
+      } else {
+        onError(err);
+      }
     }, timeoutMs);
 
-    pendingFileRelays.set(requestId, { token, onStream, onError, timer });
+    pendingFileRelays.set(requestId, {
+      token,
+      agentDeviceName: agent.deviceName,
+      outdatedAgent,
+      onStream,
+      onError,
+      timer,
+      timeoutMs,
+    });
     safeWsSend(
       agent.ws,
       JSON.stringify({
@@ -835,6 +920,7 @@ async function startServer(): Promise<void> {
         shareId: share.id,
         rootPath: share.rootPath,
         relativePath,
+        wsFallback: true,
         relayPath: `/api/bridge-file-relay/${requestId}?token=${token}`,
       })
     );
@@ -851,31 +937,38 @@ async function startServer(): Promise<void> {
         agent,
         share,
         relativePath,
-        (relayReq, relayRes) => {
+        (stream, _contentLen, acknowledgeHttp) => {
           const spoolName = `${crypto.randomUUID()}-${sanitizeFilename(fileName)}`;
           const targetPath = resolveSpoolPath(spoolName);
           const out = fs.createWriteStream(targetPath);
           let bytesWritten = 0;
+          let settled = false;
 
-          relayReq.on('data', (chunk: Buffer) => {
+          stream.on('data', (chunk: Buffer) => {
             bytesWritten += chunk.length;
           });
-          relayReq.on('error', (err) => {
+          stream.on('error', (err) => {
+            if (settled) return;
+            settled = true;
             out.destroy();
             fs.promises.unlink(targetPath).catch(() => {});
-            relayRes.status(500).end();
+            acknowledgeHttp(500);
             reject(err);
           });
           out.on('error', (err) => {
+            if (settled) return;
+            settled = true;
             fs.promises.unlink(targetPath).catch(() => {});
-            relayRes.status(500).end();
+            acknowledgeHttp(500);
             reject(err);
           });
           out.on('finish', () => {
-            relayRes.status(200).json({ ok: true });
+            if (settled) return;
+            settled = true;
+            acknowledgeHttp(200);
             resolve({ spoolName, filePath: targetPath, sizeBytes: bytesWritten });
           });
-          relayReq.pipe(out);
+          stream.pipe(out);
         },
         reject
       );
@@ -894,7 +987,19 @@ async function startServer(): Promise<void> {
     }
     clearTimeout(entry.timer);
     pendingFileRelays.delete(req.params.requestId);
-    entry.onStream(req, res);
+    const contentLenHeader =
+      typeof req.headers['content-length'] === 'string'
+        ? req.headers['content-length']
+        : undefined;
+    entry.onStream(req, contentLenHeader, (statusCode = 200) => {
+      if (!res.headersSent) {
+        if (statusCode >= 400) {
+          res.status(statusCode).end();
+        } else {
+          res.status(statusCode).json({ ok: true });
+        }
+      }
+    });
   });
 
   app.use(express.json({ limit: '2mb' }));
@@ -1026,6 +1131,100 @@ async function startServer(): Promise<void> {
     });
   });
 
+  app.post('/api/security/fixed-ip', requireAuth, requireHostOrigin, async (req, res) => {
+    const clear = Boolean(req.body?.clear);
+    if (clear) {
+      state.security.fixedLocalIp = undefined;
+      state.security.fixedPort = undefined;
+      state.security.strictBindFixedIp = false;
+      saveState(state);
+      await syncMdnsServices();
+      broadcastSecurityUpdated();
+      res.json({
+        security: getSecurityStatus(true, true),
+        networkInterfaces: await getPinnedDisplayInterfaces(PORT, state.security.fixedLocalIp),
+      });
+      return;
+    }
+
+    const rawIp = typeof req.body?.fixedLocalIp === 'string' ? req.body.fixedLocalIp.trim() : '';
+    if (rawIp) {
+      if (!net.isIPv4(rawIp) || rawIp === '0.0.0.0' || rawIp === '255.255.255.255') {
+        res.status(400).json({ error: 'Enter a valid local IPv4 address (e.g., 192.168.1.50).' });
+        return;
+      }
+      state.security.fixedLocalIp = rawIp;
+    } else {
+      state.security.fixedLocalIp = undefined;
+    }
+
+    if (req.body?.fixedPort !== undefined && req.body?.fixedPort !== null && req.body?.fixedPort !== '') {
+      const parsedPort = Number(req.body.fixedPort);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+        res.status(400).json({ error: 'Fixed port must be between 1024 and 65535.' });
+        return;
+      }
+      state.security.fixedPort = parsedPort;
+    } else {
+      state.security.fixedPort = undefined;
+    }
+
+    if (typeof req.body?.strictBindFixedIp === 'boolean') {
+      state.security.strictBindFixedIp = req.body.strictBindFixedIp;
+    }
+
+    saveState(state);
+    await syncMdnsServices();
+    broadcastSecurityUpdated();
+    res.json({
+      security: getSecurityStatus(true, true),
+      networkInterfaces: await getPinnedDisplayInterfaces(PORT, state.security.fixedLocalIp),
+    });
+  });
+
+  app.get('/api/security/static-ip-script', requireAuth, requireHostOrigin, (req, res) => {
+    const rawOs = typeof req.query.os === 'string' ? req.query.os.trim().toLowerCase() : 'windows';
+    const targetOs: StaticIpScriptTarget =
+      rawOs === 'macos' ? 'macos' : rawOs === 'linux' ? 'linux' : 'windows';
+
+    const candidates = getLanInterfaceCandidatesSync(state.security.fixedLocalIp);
+    const matched = state.security.fixedLocalIp
+      ? candidates.find((c) => c.address === state.security.fixedLocalIp)
+      : candidates[0];
+    const primary = matched || candidates[0];
+
+    const ipAddress =
+      typeof req.query.ip === 'string' && net.isIPv4(req.query.ip.trim())
+        ? req.query.ip.trim()
+        : state.security.fixedLocalIp || primary?.address || '192.168.1.50';
+    const netmask =
+      typeof req.query.netmask === 'string' && net.isIPv4(req.query.netmask.trim())
+        ? req.query.netmask.trim()
+        : primary?.netmask || '255.255.255.0';
+    const gateway =
+      typeof req.query.gateway === 'string' && net.isIPv4(req.query.gateway.trim())
+        ? req.query.gateway.trim()
+        : inferGatewayFromIp(ipAddress);
+    const ifaceName =
+      typeof req.query.iface === 'string' && req.query.iface.trim()
+        ? req.query.iface.trim()
+        : primary?.name;
+
+    const generated = buildStaticIpScript(targetOs, {
+      ipAddress,
+      netmask,
+      gateway,
+      interfaceName: ifaceName,
+      port: state.security.fixedPort || PORT,
+    });
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${generated.filename}"`
+    );
+    res.send(generated.content);
+  });
+
   // Workspace snapshot
   app.get('/api/workspace', requireAuth, async (req, res) => {
     const snapshot = await buildSnapshot(true, isRequestFromHost(req));
@@ -1094,8 +1293,9 @@ async function startServer(): Promise<void> {
           createdAt: new Date().toISOString(),
         };
         state.files.unshift(record);
-        created.push(record);
-        broadcast({ type: 'file:added', file: record });
+        const clientRecord = stampVaultMediaToken(record);
+        created.push(clientRecord);
+        broadcast({ type: 'file:added', file: clientRecord });
       }
 
       saveState(state);
@@ -1289,8 +1489,9 @@ async function startServer(): Promise<void> {
     uploadSessions.delete(session.uploadId);
     state.files.unshift(record);
     saveState(state);
-    broadcast({ type: 'file:added', file: record });
-    res.status(201).json({ file: record });
+    const clientRecord = stampVaultMediaToken(record);
+    broadcast({ type: 'file:added', file: clientRecord });
+    res.status(201).json({ file: clientRecord });
   });
 
   app.delete('/api/uploads/:uploadId', requireAuth, async (req, res) => {
@@ -1318,13 +1519,88 @@ async function startServer(): Promise<void> {
     res.json({ ticket });
   });
 
+  // Batch ZIP download for Uploaded Vault files
+  app.post('/api/files/download-zip', requireAuth, (req, res) => {
+    const rawIds: unknown[] = Array.isArray(req.body?.fileIds) ? req.body.fileIds : [];
+    const cleanIds = Array.from(
+      new Set<string>(
+        rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 100)
+      )
+    );
+    if (cleanIds.length === 0) {
+      res.status(400).json({ error: 'Select one or more Vault files to download as ZIP.' });
+      return;
+    }
+
+    const usedNames = new Set<string>();
+    const allocateUniqueName = (rawName: string): string => {
+      const base = sanitizeFilename(rawName) || 'file.bin';
+      if (!usedNames.has(base.toLowerCase())) {
+        usedNames.add(base.toLowerCase());
+        return base;
+      }
+      const ext = path.extname(base);
+      const stem = ext ? base.slice(0, -ext.length) : base;
+      let idx = 2;
+      while (usedNames.has(`${stem} (${idx})${ext}`.toLowerCase())) {
+        idx += 1;
+      }
+      const candidate = `${stem} (${idx})${ext}`;
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    };
+
+    const MAX_ZIP_RAW_BYTES = 512 * 1024 * 1024;
+    let totalBytes = 0;
+    const entries: Array<{ relPath: string; fullPath: string }> = [];
+
+    for (const fileId of cleanIds) {
+      const file = state.files.find((f) => f.id === fileId);
+      if (!file) continue;
+      let resolved: string;
+      try {
+        resolved = resolveVaultPath(file.storedName);
+        const st = fs.statSync(resolved);
+        if (!st.isFile()) continue;
+        totalBytes += st.size;
+        if (totalBytes > MAX_ZIP_RAW_BYTES) {
+          res.status(400).json({ error: 'Selected Vault files exceed the 512 MB ZIP bundle limit.' });
+          return;
+        }
+        entries.push({
+          relPath: allocateUniqueName(file.originalName),
+          fullPath: resolved,
+        });
+      } catch {
+        continue;
+      }
+    }
+
+    if (entries.length === 0) {
+      res.status(404).json({ error: 'No valid Vault files found for ZIP export.' });
+      return;
+    }
+
+    const zipBuf = buildZipFromFileList(entries);
+    const zipFilename = 'LocalBridge-Vault-Files.zip';
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(zipBuf.length));
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${zipFilename}"; filename*=UTF-8''${encodeURIComponent(zipFilename)}`
+    );
+    res.send(zipBuf);
+  });
+
   // File download / inline preview
   app.get('/api/files/:id/download', (req, res) => {
     const fileId = req.params.id;
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const mediaToken = typeof req.query.mt === 'string' ? req.query.mt : '';
     const authed =
       isRequestAuthenticated(req) ||
-      (ticket.length > 0 && consumeDownloadTicket(ticket, fileId));
+      (ticket.length > 0 && consumeDownloadTicket(ticket, fileId)) ||
+      (mediaToken.length > 0 && verifyVaultMediaToken(mediaToken, fileId));
 
     if (!authed) {
       res.status(401).json({ error: 'Unauthorized file access.' });
@@ -1357,6 +1633,9 @@ async function startServer(): Promise<void> {
       'Content-Disposition',
       `${inline ? 'inline' : 'attachment'}; filename="${file.originalName.replace(/"/g, '')}"; filename*=UTF-8''${encodedName}`
     );
+    if (inline) {
+      res.setHeader('Cache-Control', 'private, max-age=300');
+    }
     res.sendFile(resolved);
   });
 
@@ -1732,10 +2011,10 @@ async function startServer(): Promise<void> {
         found.agent,
         found.share,
         cleanRelPath,
-        (relayReq, relayRes) => {
+        (stream, contentLengthHeader, acknowledgeHttp) => {
           if (handled) {
-            relayReq.resume();
-            relayRes.status(410).end();
+            stream.resume();
+            acknowledgeHttp(410);
             return;
           }
           handled = true;
@@ -1747,24 +2026,30 @@ async function startServer(): Promise<void> {
           if (inline) {
             res.setHeader('Cache-Control', 'private, max-age=300');
           }
-          const contentLen = relayReq.headers['content-length'];
-          if (contentLen) res.setHeader('Content-Length', contentLen);
+          if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
 
-          relayReq.on('error', () => {
-            if (!res.headersSent) res.status(502).end();
+          const onClientClose = () => {
+            stream.destroy();
+          };
+          res.once('close', onClientClose);
+
+          stream.on('error', () => {
+            res.off('close', onClientClose);
+            if (!res.headersSent) res.status(502).json({ error: 'Remote file stream failed.' });
             else res.destroy();
-            if (!relayRes.headersSent) relayRes.status(502).end();
+            acknowledgeHttp(502);
           });
-          relayReq.on('end', () => {
-            if (!relayRes.headersSent) relayRes.status(200).json({ ok: true });
+          stream.on('end', () => {
+            res.off('close', onClientClose);
+            acknowledgeHttp(200);
           });
-          relayReq.pipe(res);
+          stream.pipe(res);
         },
         (err) => {
           if (handled) return;
           handled = true;
           if (!res.headersSent) {
-            res.status(404).json({ error: err.message || 'Remote file unavailable.' });
+            res.status(502).json({ error: err.message || 'Remote file unavailable.' });
           }
         }
       );
@@ -2824,8 +3109,15 @@ async function startServer(): Promise<void> {
   // Remote Workstation Print Bridge script download & pairing token
   app.get('/api/agent/script', requireAuth, (req, res) => {
     const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-    const host = req.headers.host || `localhost:${PORT}`;
-    const script = generatePrintAgentScript(`${protocol}://${host}`);
+    const pinnedIp = state.security.fixedLocalIp?.trim();
+    const fallbackLan = getLanInterfaceCandidatesSync(pinnedIp)[0]?.address;
+    const reqHost = req.headers.host || `localhost:${PORT}`;
+    const resolvedServerUrl = pinnedIp && net.isIPv4(pinnedIp)
+      ? `${protocol}://${pinnedIp}:${PORT}`
+      : /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost) && fallbackLan
+        ? `${protocol}://${fallbackLan}:${PORT}`
+        : `${protocol}://${reqHost}`;
+    const script = generatePrintAgentScript(resolvedServerUrl);
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
@@ -3064,6 +3356,7 @@ async function startServer(): Promise<void> {
   };
 
   let httpServer: http.Server | null = null;
+  let loopbackHttpServer: http.Server | null = null;
   let wss: WebSocketServer | null = null;
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   let printerScanInterval: ReturnType<typeof setInterval> | null = null;
@@ -3240,7 +3533,25 @@ async function startServer(): Promise<void> {
   httpServer = http.createServer(app);
   httpServer.requestTimeout = 0;
   httpServer.headersTimeout = 120_000;
-  wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  wss = new WebSocketServer({ noServer: true });
+
+  const attachWsUpgrade = (srv: http.Server) => {
+    srv.on('upgrade', (request, socket, head) => {
+      try {
+        const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname;
+        if (pathname !== '/ws' || !wss) {
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(request, socket, head, (wsClient) => {
+          wss?.emit('connection', wsClient, request);
+        });
+      } catch {
+        socket.destroy();
+      }
+    });
+  };
+  attachWsUpgrade(httpServer);
 
   wss.on('error', (err) => {
     console.warn('WebSocket server warning:', err.message);
@@ -3372,6 +3683,10 @@ async function startServer(): Promise<void> {
 
         session.authenticated = true;
         session.kind = 'print-bridge';
+        session.agentProtocolVersion =
+          typeof parsed.protocolVersion === 'number' && parsed.protocolVersion >= 1
+            ? Math.floor(parsed.protocolVersion)
+            : 1;
         session.deviceName =
           typeof parsed.deviceName === 'string' && parsed.deviceName.trim()
             ? parsed.deviceName.trim().slice(0, 48)
@@ -3487,19 +3802,83 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (msgType === 'bridge:share_fetch_chunk' && session.kind === 'print-bridge') {
+        const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
+        const pending = pendingFileRelays.get(requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pending.timer = setTimeout(() => {
+            pendingFileRelays.delete(requestId);
+            const timeoutErr = new Error(
+              `Timed out receiving file chunks from ${pending.agentDeviceName}.`
+            );
+            if (pending.wsStream) {
+              pending.wsStream.destroy(timeoutErr);
+            } else {
+              pending.onError(timeoutErr);
+            }
+          }, pending.timeoutMs);
+
+          if (!pending.wsStream) {
+            const pt = new PassThrough();
+            pending.wsStream = pt;
+            const totalLen =
+              typeof parsed.totalBytes === 'number' && Number.isFinite(parsed.totalBytes)
+                ? String(parsed.totalBytes)
+                : undefined;
+            pending.onStream(pt, totalLen, () => {});
+          }
+
+          if (typeof parsed.dataB64 === 'string' && parsed.dataB64.length > 0) {
+            try {
+              const buf = Buffer.from(parsed.dataB64, 'base64');
+              pending.wsStream.write(buf);
+            } catch (chunkErr) {
+              clearTimeout(pending.timer);
+              pendingFileRelays.delete(requestId);
+              pending.wsStream.destroy(
+                chunkErr instanceof Error ? chunkErr : new Error('Invalid chunk encoding.')
+              );
+            }
+          }
+        }
+        return;
+      }
+
+      if (msgType === 'bridge:share_fetch_end' && session.kind === 'print-bridge') {
+        const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
+        const pending = pendingFileRelays.get(requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingFileRelays.delete(requestId);
+          if (!pending.wsStream) {
+            const pt = new PassThrough();
+            pending.wsStream = pt;
+            pending.onStream(pt, '0', () => {});
+            pt.end();
+          } else {
+            pending.wsStream.end();
+          }
+        }
+        return;
+      }
+
       if (msgType === 'bridge:share_fetch_error' && session.kind === 'print-bridge') {
         const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
         const pending = pendingFileRelays.get(requestId);
         if (pending) {
           clearTimeout(pending.timer);
           pendingFileRelays.delete(requestId);
-          pending.onError(
-            new Error(
-              typeof parsed.error === 'string'
-                ? parsed.error
-                : 'Remote workstation failed to read shared file.'
-            )
+          const err = new Error(
+            typeof parsed.error === 'string'
+              ? parsed.error
+              : 'Remote workstation failed to read shared file.'
           );
+          if (pending.wsStream) {
+            pending.wsStream.destroy(err);
+          } else {
+            pending.onError(err);
+          }
         }
         return;
       }
@@ -3576,11 +3955,63 @@ async function startServer(): Promise<void> {
     if (printerScanInterval) clearInterval(printerScanInterval);
     clearTimeout(initialUpdateTimer);
     if (updateCheckInterval) clearInterval(updateCheckInterval);
+    if (loopbackHttpServer) {
+      try {
+        loopbackHttpServer.close();
+      } catch {
+        // ignore
+      }
+      loopbackHttpServer = null;
+    }
   });
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
-  });
+  const pinnedBindIp =
+    state.security.strictBindFixedIp && state.security.fixedLocalIp
+      ? state.security.fixedLocalIp.trim()
+      : '';
+  const hasPinnedOnNic = Boolean(
+    pinnedBindIp && getLanInterfaceCandidatesSync(pinnedBindIp).some((c) => c.address === pinnedBindIp)
+  );
+
+  const startAllInterfacesFallback = (warning?: string) => {
+    activeBindHost = '0.0.0.0';
+    activeBindWarning = warning;
+    httpServer!.listen(PORT, '0.0.0.0', () => {
+      console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
+      if (warning) console.warn('[Fixed IP Bind]', warning);
+    });
+  };
+
+  if (pinnedBindIp && hasPinnedOnNic) {
+    activeBindHost = pinnedBindIp;
+    activeBindWarning = undefined;
+    const onPrimaryError = (err: NodeJS.ErrnoException) => {
+      console.warn(`Strict bind to ${pinnedBindIp}:${PORT} failed (${err.message}); falling back to 0.0.0.0`);
+      startAllInterfacesFallback(
+        `Could not bind strictly to ${pinnedBindIp}:${PORT} (${err.code || err.message}). Listening on 0.0.0.0 instead.`
+      );
+    };
+    httpServer.once('error', onPrimaryError);
+    httpServer.listen(PORT, pinnedBindIp, () => {
+      httpServer?.removeListener('error', onPrimaryError);
+      console.log(`LocalBridge LAN strictly bound to http://${pinnedBindIp}:${PORT}`);
+      // Keep 127.0.0.1 reachable so the Electron desktop window continues operating locally
+      loopbackHttpServer = http.createServer(app);
+      loopbackHttpServer.requestTimeout = 0;
+      loopbackHttpServer.headersTimeout = 120_000;
+      attachWsUpgrade(loopbackHttpServer);
+      loopbackHttpServer.on('error', (err) => {
+        console.warn('Loopback companion listener warning:', err.message);
+      });
+      loopbackHttpServer.listen(PORT, '127.0.0.1');
+    });
+  } else {
+    const warn =
+      pinnedBindIp && !hasPinnedOnNic
+        ? `Strict bind requested for ${pinnedBindIp}, which is not assigned on any local adapter right now. Listening on 0.0.0.0 instead.`
+        : undefined;
+    startAllInterfacesFallback(warn);
+  }
 }
 
 process.on('uncaughtException', (err) => {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronRight,
@@ -40,12 +41,26 @@ import {
   isPreviewableFile,
 } from '../utils/format.ts';
 import { ImageLightboxModal } from './ImageLightboxModal.tsx';
+import { GridImageThumbnail, ListImageThumbnail } from './QueuedThumbnails.tsx';
+
+type FolderFilterTab = 'all' | 'image' | 'document' | 'media' | 'archive' | 'other';
+
+const FOLDER_FILTER_TABS: Array<{ id: FolderFilterTab; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'image', label: 'Images' },
+  { id: 'document', label: 'Documents' },
+  { id: 'media', label: 'Media' },
+  { id: 'archive', label: 'Archives' },
+  { id: 'other', label: 'Other' },
+];
 
 interface HostFoldersBrowserProps {
   hostShares: HostShare[];
   devices?: ConnectedDevice[];
   hostHostname: string;
   isHostClient: boolean;
+  getAuthHeaders?: () => Record<string, string>;
+  onDownloadAgent?: () => Promise<void>;
   onBrowseHostFilesystem: (dirPath?: string, agentId?: string) => Promise<HostFsPickerResult>;
   onLinkHostShare: (
     folderPath: string,
@@ -111,87 +126,13 @@ function renderCategoryIcon(category: FileCategory, sizeClass = 'w-4 h-4') {
   }
 }
 
-function GridImageThumbnail({
-  src,
-  alt,
-  extension,
-}: {
-  src: string;
-  alt: string;
-  extension: string;
-}) {
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setLoaded(false);
-    setFailed(false);
-  }, [src]);
-
-  if (failed) {
-    return (
-      <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-[#081020] text-slate-400">
-        <FileImage className="w-9 h-9 text-blue-400/80" />
-        <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-          {extension || 'IMG'}
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="relative w-full h-full bg-[#081020] overflow-hidden">
-      {!loaded && (
-        <div className="absolute inset-0 bg-[#101C36] animate-pulse" />
-      )}
-      <img
-        src={src}
-        alt={alt}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        referrerPolicy="no-referrer"
-        onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
-        className={`w-full h-full object-cover transition-all duration-200 group-hover:scale-[1.03] ${
-          loaded ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
-      <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#060B18]/75 via-[#060B18]/25 to-transparent pointer-events-none" />
-    </div>
-  );
-}
-
-function ListImageThumbnail({ src, alt }: { src: string; alt: string }) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (failed) {
-    return <FileImage className="w-4 h-4 text-blue-400 shrink-0" />;
-  }
-
-  return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      decoding="async"
-      draggable={false}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className="w-9 h-9 rounded-md object-cover border border-[#1E3054] bg-[#081020] shrink-0"
-    />
-  );
-}
-
 export function HostFoldersBrowser({
   hostShares,
   devices = [],
   hostHostname,
   isHostClient,
+  getAuthHeaders,
+  onDownloadAgent,
   onBrowseHostFilesystem,
   onLinkHostShare,
   onUnlinkHostShare,
@@ -206,11 +147,13 @@ export function HostFoldersBrowser({
   const [browseData, setBrowseData] = useState<HostShareBrowseResult | null>(null);
   const [loadingBrowse, setLoadingBrowse] = useState(false);
   const [search, setSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<FolderFilterTab>('all');
   const [actionError, setActionError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(readInitialViewMode);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [zippingDownload, setZippingDownload] = useState(false);
   const [lightboxIndex, setLightboxIndex] = useState<number>(-1);
+  const [downloadingAgent, setDownloadingAgent] = useState(false);
 
   // Link Folder modal state
   const [linkModalOpen, setLinkModalOpen] = useState(false);
@@ -276,6 +219,7 @@ export function HostFoldersBrowser({
   const openShare = (shareId: string) => {
     setSelectedShareId(shareId);
     setSearch('');
+    setCategoryFilter('all');
     setSelectedPaths(new Set());
     setLightboxIndex(-1);
     void loadShareDir(shareId, '');
@@ -363,6 +307,50 @@ export function HostFoldersBrowser({
     }
   };
 
+  const activeAgentDevice = useMemo(() => {
+    if (!activeShare || activeShare.sourceKind !== 'remote-agent') return null;
+    const byId = activeShare.agentClientId
+      ? devices.find((d) => d.clientId === activeShare.agentClientId)
+      : undefined;
+    if (byId) return byId;
+    const targetMachine = (activeShare.machineName || activeShare.addedByDevice || '')
+      .trim()
+      .toLowerCase();
+    return targetMachine
+      ? devices.find(
+          (d) =>
+            d.kind === 'print-bridge' &&
+            d.deviceName.trim().toLowerCase() === targetMachine
+        ) || null
+      : null;
+  }, [activeShare, devices]);
+
+  const activeAgentOutdated = Boolean(
+    activeShare?.sourceKind === 'remote-agent' &&
+      (activeShare.outdatedAgent || activeAgentDevice?.outdatedAgent)
+  );
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<FolderFilterTab, number> = {
+      all: 0,
+      image: 0,
+      document: 0,
+      media: 0,
+      archive: 0,
+      other: 0,
+    };
+    if (!browseData) return counts;
+    for (const f of browseData.files) {
+      counts.all += 1;
+      if (isImageFile(f)) counts.image += 1;
+      else if (f.category === 'document') counts.document += 1;
+      else if (f.category === 'media') counts.media += 1;
+      else if (f.category === 'archive') counts.archive += 1;
+      else counts.other += 1;
+    }
+    return counts;
+  }, [browseData]);
+
   const filteredFolders = useMemo(() => {
     if (!browseData) return [];
     const q = search.trim().toLowerCase();
@@ -373,13 +361,27 @@ export function HostFoldersBrowser({
   const filteredFiles = useMemo(() => {
     if (!browseData) return [];
     const q = search.trim().toLowerCase();
-    if (!q) return browseData.files;
-    return browseData.files.filter(
-      (f) =>
+    return browseData.files.filter((f) => {
+      if (categoryFilter === 'image' && !isImageFile(f)) return false;
+      if (categoryFilter === 'document' && f.category !== 'document') return false;
+      if (categoryFilter === 'media' && f.category !== 'media') return false;
+      if (categoryFilter === 'archive' && f.category !== 'archive') return false;
+      if (
+        categoryFilter === 'other' &&
+        (isImageFile(f) ||
+          f.category === 'document' ||
+          f.category === 'media' ||
+          f.category === 'archive')
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         f.name.toLowerCase().includes(q) ||
         f.extension.toLowerCase().includes(q)
-    );
-  }, [browseData, search]);
+      );
+    });
+  }, [browseData, categoryFilter, search]);
 
   const imageFiles = useMemo(
     () => filteredFiles.filter(isImageFile),
@@ -737,6 +739,78 @@ export function HostFoldersBrowser({
             </div>
           </div>
 
+          {/* Outdated Share PC Agent Alert */}
+          {activeAgentOutdated && (
+            <div
+              role="status"
+              className="rounded-xl border border-amber-800/70 bg-amber-950/40 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="min-w-0 text-xs sm:text-sm text-amber-100">
+                  <span className="font-semibold">
+                    {activeShare.machineName || 'Share PC'} is running an older Print Bridge script.
+                  </span>{' '}
+                  <span className="text-amber-200/80">
+                    Update <span className="font-mono">localbridge-print-agent.mjs</span> on that PC to enable WebSocket fallback streaming for inline image thumbnails.
+                  </span>
+                </div>
+              </div>
+              {onDownloadAgent && (
+                <button
+                  type="button"
+                  disabled={downloadingAgent}
+                  onClick={async () => {
+                    setDownloadingAgent(true);
+                    try {
+                      await onDownloadAgent();
+                    } finally {
+                      setDownloadingAgent(false);
+                    }
+                  }}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-100 bg-amber-900/60 border border-amber-700/70 hover:bg-amber-800/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{downloadingAgent ? 'Downloading...' : 'Download Updated Script'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Type Filter Tabs */}
+          {browseData && browseData.files.length > 0 && (
+            <div className="flex items-center gap-1 p-1 bg-[#0D182E] border border-[#1E3054] rounded-lg overflow-x-auto">
+              {FOLDER_FILTER_TABS.map((tab) => {
+                const count = categoryCounts[tab.id];
+                const active = categoryFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setCategoryFilter(tab.id);
+                      setLightboxIndex(-1);
+                    }}
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#172A4F] text-slate-50'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`font-mono tabular-nums text-[11px] ${
+                        active ? 'text-blue-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Multi-Select & Drag Hint Row */}
           {selectedPaths.size > 0 ? (
             <div className="rounded-xl border border-blue-500/60 bg-[#0D182E] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -833,11 +907,13 @@ export function HostFoldersBrowser({
             <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl px-6 py-12 text-center">
               <Folder className="w-9 h-9 text-slate-600 mx-auto mb-3" />
               <h3 className="text-sm font-semibold text-slate-100">
-                {search.trim() ? 'No matching items in this folder' : 'This folder is empty'}
+                {search.trim() || categoryFilter !== 'all'
+                  ? 'No matching items in this folder'
+                  : 'This folder is empty'}
               </h3>
               <p className="text-sm text-slate-400 mt-1">
-                {search.trim()
-                  ? 'Try clearing the search box.'
+                {search.trim() || categoryFilter !== 'all'
+                  ? 'Try clearing the search box or switching to All.'
                   : 'Files added to this folder on the source computer appear here automatically.'}
               </p>
             </div>
@@ -915,6 +991,7 @@ export function HostFoldersBrowser({
                               src={inlineUrl}
                               alt={file.name}
                               extension={file.extension}
+                              getAuthHeaders={getAuthHeaders}
                             />
                           ) : (
                             <div className="w-full h-full flex flex-col items-center justify-center gap-2 px-3">
@@ -1095,6 +1172,7 @@ export function HostFoldersBrowser({
                             <ListImageThumbnail
                               src={buildHostMediaUrl(file, true)}
                               alt={file.name}
+                              getAuthHeaders={getAuthHeaders}
                             />
                           </button>
                         ) : (
@@ -1269,6 +1347,7 @@ export function HostFoldersBrowser({
                                 <ListImageThumbnail
                                   src={buildHostMediaUrl(file, true)}
                                   alt={file.name}
+                                  getAuthHeaders={getAuthHeaders}
                                 />
                               ) : (
                                 renderCategoryIcon(file.category)
@@ -1339,6 +1418,7 @@ export function HostFoldersBrowser({
           currentIndex={lightboxIndex}
           shareLabel={activeShare.label}
           getImageUrl={buildHostMediaUrl}
+          getAuthHeaders={getAuthHeaders}
           onDragStartFile={handleFileDragStart}
           onClose={() => setLightboxIndex(-1)}
           onChangeIndex={setLightboxIndex}

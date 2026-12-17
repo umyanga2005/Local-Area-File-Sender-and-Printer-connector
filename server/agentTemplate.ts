@@ -23,6 +23,7 @@ import tls from 'node:tls';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const AGENT_PROTOCOL_VERSION = 2;
 
 function parseArgs(argv) {
   const out = {
@@ -380,6 +381,7 @@ function streamFileToRelay(filePath, fileSize, relayUrl) {
           'Content-Type': 'application/octet-stream',
           'Content-Length': String(fileSize),
         },
+        timeout: 12_000,
       },
       (res) => {
         res.resume();
@@ -390,6 +392,9 @@ function streamFileToRelay(filePath, fileSize, relayUrl) {
         resolve();
       }
     );
+    req.on('timeout', () => {
+      req.destroy(new Error('Relay HTTP upload timed out'));
+    });
     req.on('error', reject);
     const stream = fs.createReadStream(filePath);
     stream.on('error', (err) => {
@@ -398,6 +403,43 @@ function streamFileToRelay(filePath, fileSize, relayUrl) {
     });
     stream.pipe(req);
   });
+}
+
+async function streamFileViaWsChunks(filePath, fileSize, requestId, sendJson) {
+  const MAX_WS_FALLBACK_BYTES = 64 * 1024 * 1024;
+  if (fileSize > MAX_WS_FALLBACK_BYTES) {
+    throw new Error('File exceeds 64 MB WebSocket fallback limit while HTTP relay is blocked.');
+  }
+  const CHUNK_SIZE = 192 * 1024;
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    let offset = 0;
+    let seq = 0;
+    const buf = Buffer.allocUnsafe(CHUNK_SIZE);
+    while (offset < fileSize) {
+      const { bytesRead } = await handle.read(buf, 0, Math.min(CHUNK_SIZE, fileSize - offset), offset);
+      if (bytesRead <= 0) break;
+      sendJson({
+        type: 'bridge:share_fetch_chunk',
+        requestId,
+        seq,
+        totalBytes: fileSize,
+        dataB64: buf.subarray(0, bytesRead).toString('base64'),
+      });
+      seq += 1;
+      offset += bytesRead;
+      if (seq % 8 === 0) {
+        await new Promise((r) => setTimeout(r, 4));
+      }
+    }
+    sendJson({
+      type: 'bridge:share_fetch_end',
+      requestId,
+      totalBytes: fileSize,
+    });
+  } finally {
+    await handle.close();
+  }
 }
 
 const WINDOWS_DISCOVER_PS = [
@@ -796,6 +838,7 @@ function connectAgent() {
 
       sendJson({
         type: 'bridge:hello',
+        protocolVersion: AGENT_PROTOCOL_VERSION,
         deviceName: config.name,
         osLabel: os.platform() + ' (' + os.arch() + ')',
         token: config.token || undefined,
@@ -946,21 +989,36 @@ function connectAgent() {
               });
             }
           } else if (msg.type === 'bridge:share_fetch_file') {
-            try {
-              const resolved = await resolveLocalShareTarget(
-                msg.rootPath,
-                msg.relativePath || '',
-                'file'
-              );
-              const relayUrl = new URL(msg.relayPath, config.server).toString();
-              await streamFileToRelay(resolved.targetReal, resolved.stat.size, relayUrl);
-            } catch (err) {
-              sendJson({
-                type: 'bridge:share_fetch_error',
-                requestId: msg.requestId,
-                error: err?.message || 'Failed to read shared file.',
-              });
-            }
+            (async () => {
+              try {
+                const resolved = await resolveLocalShareTarget(
+                  msg.rootPath,
+                  msg.relativePath || '',
+                  'file'
+                );
+                const relayUrl = new URL(msg.relayPath, config.server).toString();
+                try {
+                  await streamFileToRelay(resolved.targetReal, resolved.stat.size, relayUrl);
+                } catch (relayErr) {
+                  if (msg.wsFallback !== false) {
+                    await streamFileViaWsChunks(
+                      resolved.targetReal,
+                      resolved.stat.size,
+                      msg.requestId,
+                      sendJson
+                    );
+                  } else {
+                    throw relayErr;
+                  }
+                }
+              } catch (err) {
+                sendJson({
+                  type: 'bridge:share_fetch_error',
+                  requestId: msg.requestId,
+                  error: err?.message || 'Failed to read shared file.',
+                });
+              }
+            })();
           } else if (msg.type === 'error') {
             console.error('Server error:', msg.message);
             if (/token/i.test(msg.message || '')) {

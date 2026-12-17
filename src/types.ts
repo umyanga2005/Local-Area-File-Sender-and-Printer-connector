@@ -18,6 +18,7 @@ export interface SharedFile {
   uploadedByDevice: string;
   uploadedByIp: string;
   createdAt: string;
+  mediaToken?: string;
 }
 
 export interface ConnectedDevice {
@@ -30,6 +31,8 @@ export interface ConnectedDevice {
   connectedAt: string;
   lastHeartbeatAt: string;
   bridgedPrintersCount?: number;
+  protocolVersion?: number;
+  outdatedAgent?: boolean;
 }
 
 export type PrinterSourceType =
@@ -98,6 +101,26 @@ export interface NetworkInterfaceInfo {
   address: string;
   url: string;
   qrSvg: string;
+  macAddress?: string;
+  netmask?: string;
+  cidr?: string;
+}
+
+export interface FixedIpStatusInfo {
+  configuredIp?: string;
+  configuredPort: number;
+  activePort: number;
+  strictBind: boolean;
+  activeBindHost: string;
+  matchedInterface?: string;
+  ipMismatch: boolean;
+  currentPrimaryIp?: string;
+  macAddress?: string;
+  netmask?: string;
+  cidr?: string;
+  gatewayHint?: string;
+  restartRequired?: boolean;
+  bindWarning?: string;
 }
 
 export interface SecurityStatus {
@@ -109,6 +132,10 @@ export interface SecurityStatus {
   hostDisplayName: string;
   maxFileSizeMb: number;
   autoSharePrinters?: boolean;
+  fixedLocalIp?: string;
+  fixedPort?: number;
+  strictBindFixedIp?: boolean;
+  fixedIpStatus?: FixedIpStatusInfo;
 }
 
 export type UpdateState =
@@ -187,6 +214,8 @@ export interface HostShare {
   machineName?: string;
   agentClientId?: string;
   managedByAgent?: boolean;
+  agentProtocolVersion?: number;
+  outdatedAgent?: boolean;
 }
 
 export interface HostFolderEntry {

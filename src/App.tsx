@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownToLine,
   BookOpen,
   FolderUp,
@@ -51,12 +52,14 @@ export default function App() {
     uploads,
     bannerError,
     clearBannerError,
+    getAuthHeaders,
     unlockWithPin,
     uploadFiles,
     pauseUpload,
     resumeUpload,
     cancelUpload,
     downloadFile,
+    downloadVaultFilesZip,
     fetchPreviewBlobUrl,
     deleteFile,
     browseHostFilesystem,
@@ -85,6 +88,8 @@ export default function App() {
     updatePinConfig,
     updateWorkspaceSettings,
     toggleAutoSharePrinters,
+    updateFixedIpConfig,
+    downloadStaticIpScript,
     checkForUpdates,
     saveGitHubToken,
     applyUpdate,
@@ -691,6 +696,44 @@ export default function App() {
             </div>
           )}
 
+          {isHostClient &&
+            security?.fixedIpStatus &&
+            (security.fixedIpStatus.ipMismatch || security.fixedIpStatus.bindWarning) && (
+              <div
+                role="status"
+                className="px-4 py-3 bg-amber-950/50 border border-amber-800/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-amber-200"
+              >
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5 sm:mt-0" />
+                  <span className="text-xs sm:text-sm">
+                    {security.fixedIpStatus.ipMismatch ? (
+                      <>
+                        Fixed Local IP{' '}
+                        <span className="font-mono text-amber-100">
+                          {security.fixedIpStatus.configuredIp}
+                        </span>{' '}
+                        is not currently active on this machine
+                        {security.fixedIpStatus.currentPrimaryIp
+                          ? ` (active IP: ${security.fixedIpStatus.currentPrimaryIp}).`
+                          : '.'}
+                      </>
+                    ) : (
+                      security.fixedIpStatus.bindWarning
+                    )}
+                  </span>
+                </div>
+                {activeTab !== 'access' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('access')}
+                    className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-amber-100 bg-amber-900/60 hover:bg-amber-900 border border-amber-700/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Configure Fixed IP
+                  </button>
+                )}
+              </div>
+            )}
+
           {activeTab === 'files' && (
             <FilesView
               files={files}
@@ -701,11 +744,14 @@ export default function App() {
               uploads={uploads}
               maxFileSizeMb={security?.maxFileSizeMb ?? 10240}
               loading={!snapshot && connectionState !== 'connected'}
+              getAuthHeaders={getAuthHeaders}
+              onDownloadAgent={downloadAgentScript}
               onUploadFiles={uploadFiles}
               onPauseUpload={pauseUpload}
               onResumeUpload={resumeUpload}
               onCancelUpload={cancelUpload}
               onDownloadFile={downloadFile}
+              onDownloadVaultFilesZip={downloadVaultFilesZip}
               onDeleteFile={deleteFile}
               onPreviewFile={(file) => setPreviewTarget({ kind: 'vault', file })}
               onPrintFile={openPrintForFile}
@@ -768,6 +814,8 @@ export default function App() {
               security={security}
               onUpdatePin={updatePinConfig}
               onUpdateSettings={updateWorkspaceSettings}
+              onUpdateFixedIp={updateFixedIpConfig}
+              onDownloadStaticIpScript={downloadStaticIpScript}
               onOpenAndroidModal={() => setAndroidModalOpen(true)}
             />
           )}
