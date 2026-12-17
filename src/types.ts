@@ -203,6 +203,20 @@ export interface MobileApkUpdateInfo {
   detail: string;
 }
 
+export interface WindowsAgentExeStatus {
+  exeAvailable: boolean;
+  source: 'local-host' | 'github-release' | 'github-actions' | 'none';
+  filename: string;
+  sizeBytes: number;
+  latestVersion: string | null;
+  latestTag: string | null;
+  latestCommit: string | null;
+  checkedAt: string;
+  tokenConfigured: boolean;
+  authRequired: boolean;
+  detail: string;
+}
+
 export interface HostShare {
   id: string;
   label: string;

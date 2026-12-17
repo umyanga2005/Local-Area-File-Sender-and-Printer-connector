@@ -1,79 +1,116 @@
 # DragonGroup LocalBridge LAN
 
-**Self-Hosted Local Area Network File Sharing, Zero-Copy Host Folders, System Printer Bridge & IPP/9100 Gateway**
+**Enterprise-Grade Local Area Network File Hub, Zero-Copy Folder Browser & Universal Cross-Platform Printer Server**
 
-- **Owner:** PPGIAU Karunarathna
-- **Repository:** `https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector`
-- **Current Release:** `v1.2.0`
+[![Release](https://img.shields.io/badge/Version-v1.2.0-2563EB?style=flat-square)](https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS%20AirPrint-0F172A?style=flat-square)](#download--install-matrix)
+[![Fixed LAN IP](https://img.shields.io/badge/Default%20Fixed%20IP-192.168.1.250%3A3000-059669?style=flat-square)](#fixed-local-ip-1921681250-setup)
+[![License](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](#license--credits)
 
-DragonGroup LocalBridge LAN turns any **Windows, macOS, or Linux** computer into an instant, offline-first Local Area Network (LAN) hub. Share files up to **10 GB**, expose read-only folders on your main host without copying data, print to host/USB/network printers from any browser or Android device, and expose shared printers natively to **Adobe Acrobat Reader, Chrome, Edge, Microsoft Word, LibreOffice, and Android/iOS print dialogs** via its built-in **IPP (1.1/2.0) & Raw TCP 9100 gateway**.
-
----
-
-## Key Features
-
-- **Native Installable Software (No Node.js Needed on End-User PCs)**
-  - **Windows:** `.exe` NSIS Setup Wizard (Desktop & Start Menu shortcuts, tray app)
-  - **Linux:** `.deb` (Ubuntu/Debian) and `.AppImage` (portable across distros)
-  - **macOS:** `.dmg` disk image (`DragonGroup LocalBridge LAN.app`)
-  - **Android:** Native Flutter `.apk` (`DragonGroup-LocalBridge-LAN.apk`) + installable PWA
-- **Private GitHub Connected In-App Updaters (Desktop & Mobile)**
-  - **Desktop App:** Checks your private GitHub repository (`Releases` & `HEAD`) using a read-only Personal Access Token (PAT). Downloads the matching `.exe`, `.dmg`, `.deb`, `.AppImage`, or runtime bundle overlay with live progress and launches/relaunches cleanly.
-  - **Android APK:** Checks for new `.apk` releases via **Host Relay** (zero token needed on the phone!) or an optional **Direct GitHub PAT** saved on the phone, then downloads and opens the Android Package Installer natively.
-- **High-Speed LAN File Sharing (Up to 10 GB)**
-  - 16 MB resumable chunked uploads (8 MB on mobile) with Pause/Resume controls and SHA-256 checksums.
-  - **Zero-Copy Host Folders:** Share existing local directories on the Main Host (read-only browse, inline preview, download, and direct print) without duplicating large files.
-- **Universal Printer Sharing & External App Printing**
-  - Auto-discovers host OS printers (Windows Spooler / CUPS), bridges remote USB workstation printers (`localbridge-print-agent.mjs`), and supports direct IPP/Raw 9100 network printers.
-  - **Use in External Apps:** Every shared printer exposes a per-printer token-protected IPP URL (`/ipp/printers/<token>`) and optional Raw TCP 9100 port (`9101+`) with 1-click OS setup scripts so **Adobe Acrobat Reader**, browsers, and office apps can print directly—even when a workspace LAN PIN is enabled.
-- **LAN Access Security**
-  - Optional workspace PIN (4–32 chars, scrypt-salted hash), volatile in-memory session tokens, host-origin isolation for admin controls/tokens, and strict path confinement.
+**Owner:** PPGIAU Karunarathna  
+**Repository:** [`umyanga2005/Local-Area-File-Sender-and-Printer-connector`](https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector)
 
 ---
 
-## Architecture Overview
+**DragonGroup LocalBridge LAN** turns any **Windows, macOS, or Linux** computer into an offline-first LAN server at a predictable Fixed Local IP (**`http://192.168.1.250:3000`**). Transfer files up to **10 GB**, browse read-only folders on the Host or remote workstations without duplicating data, bridge USB printers from Windows client PCs using a standalone **Windows Print Agent (`.exe`)**, and print natively from **Windows, macOS, Linux, Apple iPad/iPhone (AirPrint), and Android**.
+
+---
+
+## Table of Contents
+
+1. [Key Capabilities](#key-capabilities)
+2. [System Architecture](#system-architecture)
+3. [Download & Install Matrix](#download--install-matrix)
+4. [Quick Start — Main Host PC](#quick-start--main-host-pc)
+5. [Windows Client Print Agent (.exe) — Install & Build Guide](#windows-client-print-agent-exe--install--build-guide)
+6. [Connecting Printers Across Every Device](#connecting-printers-across-every-device)
+7. [Fixed Local IP (192.168.1.250) Setup](#fixed-local-ip-1921681250-setup)
+8. [Building All Installers Locally & GitHub Actions CI](#building-all-installers-locally--github-actions-ci)
+9. [Private GitHub Auto-Updater & Host Relay](#private-github-auto-updater--host-relay)
+10. [Documentation Index](#documentation-index)
+
+---
+
+## Key Capabilities
+
+- **Standalone Installers Across Every Platform**
+  - **Main Host Software:** Windows Setup Wizard (`.exe`), macOS Disk Image (`.dmg`), Linux Packages (`.deb` & `.AppImage`) — no Node.js required on end-user PCs.
+  - **Windows Workstation Print Agent (`.exe`):** Dedicated NSIS installer for client Windows PCs with USB/local printers. Installs cleanly, launches silently in the Windows System Tray at startup, pre-fills `http://192.168.1.250:3000`, and automatically reconnects whenever the Host PC turns on.
+  - **Android Mobile App (`.apk`):** Native Flutter companion app with automatic LAN discovery, QR code pairing, background transfers, direct print queue control, and in-app updates via Host Relay.
+- **Universal Native Printing (Desktop + iPad/iPhone AirPrint + Android)**
+  - **Apple iPad & iPhone (AirPrint):** Advertises every shared printer over mDNS (`_universal._sub._ipp._tcp.local`) and automatically transcodes Apple UNIRAST (`image/urf`) into printable PDFs—zero App Store install needed. See [`APPLE_AIRPRINT_GUIDE.md`](./APPLE_AIRPRINT_GUIDE.md).
+  - **Android:** Discovers printers via **Android Default Print Service** / **Mopria** with built-in PWG-Raster (`image/pwg-raster`) → PDF conversion.
+  - **Windows, macOS & Linux Apps:** Per-printer token-protected IPP 1.1/2.0 endpoints (`/ipp/printers/<token>`), optional Raw TCP `9101+` ports, native **Windows Add Printer** discovery, and 1-click OS printer setup scripts (`.bat`, `.command`, `.sh`) for printing directly from Acrobat Reader, Chrome, Edge, Word, and LibreOffice.
+- **High-Speed LAN Vault & Zero-Copy Shared Folders**
+  - **Up to 10 GB Resumable Uploads:** 16 MB chunked transfers (8 MB mobile) with Pause/Resume, SHA-256 verification, Grid/List views, type filters (`Images`, `Documents`, `Videos`, `Archives`), queued thumbnail streaming, and zip batch downloads.
+  - **Zero-Copy Host & Remote Folders:** Expose existing directories on the Host or connected PCs (strict path-confined read-only browsing, thumbnail previews, HTTP + WebSocket chunk relay fallback, and direct print).
+- **Fixed Local IP (`192.168.1.250`) & LAN Security**
+  - Pre-configured for `192.168.1.250:3000` with OS static-IP generator scripts, router DHCP reservation MAC readout, safe mismatch fallback, and optional scrypt-hashed Workspace PIN protection.
+
+---
+
+## System Architecture
 
 ```text
-+-------------------------------------------------------------------+
-| Main Host PC (Windows .exe / macOS .dmg / Linux .deb / .AppImage) |
-|                                                                   |
-|  Electron Shell + Tray  --->  LocalBridge Server (Port 3000)      |
-|                                 |- Express REST + WebSocket (/ws) |
-|                                 |- Shared Vault + Host Folders    |
-|                                 |- IPP Gateway (/ipp/printers/*)  |
-|                                 |- Raw TCP 9100 Ports (9101+)     |
-|                                 |- Private GitHub Update Engine   |
-+---------------------------------+---------------------------------+
-                                  |
-             Wi-Fi / Ethernet LAN (No Internet Needed)
-                                  |
-     +----------------------------+----------------------------+
-     v                            v                            v
-+----------------+       +-----------------+       +--------------------+
-| Client PCs     |       | External Apps   |       | Android App (.apk) |
-| Web Browser    |       | Acrobat Reader, |       | LAN Auto-Discovery |
-| Zero Install   |       | Chrome, Word    |       | QR Scan, Uploads,  |
-|                |       | (IPP / 9100)    |       | Print & APK Update |
-+----------------+       +-----------------+       +--------------------+
++------------------------------------------------------------------------------+
+|  MAIN HOST PC (Windows .exe / macOS .dmg / Linux .deb / .AppImage)           |
+|  Preset Endpoint: http://192.168.1.250:3000  (Optional IPP Port 631 Mirror)  |
+|                                                                              |
+|   * Web Dashboard & File Vault (10 GB Chunked Uploads + Zero-Copy Shares)    |
+|   * IPP 1.1/2.0 + AirPrint Gateway (/ipp/printers/<token> + /ipp/print)      |
+|   * Pure-Node Raster-to-PDF Transcoder (Apple image/urf & Android PWG)       |
+|   * Bonjour / mDNS Broadcaster (UDP 5353: _ipp._tcp + _universal AirPrint)   |
+|   * GitHub Releases Auto-Updater + Host Relay (.apk & PrintAgent .exe)       |
++-----------------------+-----------------------------------+------------------+
+                        |                                   |
+        Wi-Fi / Ethernet LAN (Offline Ready — No Internet Needed)
+                        |                                   |
+      +-----------------+-----------------+-----------------+------------------+
+      v                 v                 v                 v                  v
++------------+  +---------------+  +--------------+  +--------------+  +--------------+
+| Windows    |  | Desktop PCs   |  | Apple iPad   |  | Android      |  | Web Browsers |
+| Print Agent|  | Win/Mac/Linux |  | & iPhone     |  | App (.apk) & |  | Zero-Install |
+| (.exe Tray)|  | Acrobat, Word |  | AirPrint     |  | Default Print|  | Safari/Chrome|
++------------+  +---------------+  +--------------+  +--------------+  +--------------+
 ```
 
 ---
 
-## Quick Start — Download & Install
+## Download & Install Matrix
 
-### Option A: Prebuilt Installers from GitHub Releases
-1. Open your GitHub repository **Releases** page (built automatically whenever you push a `v*` tag such as `v1.2.0` or trigger **Build Desktop Installers & Release** in **Actions**).
-2. Download the installer for your device:
-   - **Windows 10/11:** `DragonGroup-LocalBridge-LAN-<version>-win-x64-Setup.exe`
-   - **Linux (Ubuntu/Debian):** `DragonGroup-LocalBridge-LAN-<version>-linux-amd64.deb`
-   - **Linux (Portable):** `DragonGroup-LocalBridge-LAN-<version>-linux-x86_64.AppImage`
-   - **macOS:** `DragonGroup-LocalBridge-LAN-<version>-mac-<arch>.dmg`
-   - **Android:** `DragonGroup-LocalBridge-LAN.apk`
-3. See **[`USER_MANUAL.md`](./USER_MANUAL.md)** for full step-by-step installation, firewall, printer gateway, and auto-update instructions.
+Download prebuilt packages from [**GitHub Releases**](https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector/releases), or pull the Windows Print Agent `.exe` and Android `.apk` directly inside the Host dashboard via **Host Relay**:
 
-### Option B: Developer / Source Mode
-Requires **Node.js 20+** (`22 LTS` recommended):
+| Component | Target Device | Package File | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Main Host App** | Windows 10 / 11 | `DragonGroup-LocalBridge-LAN-1.2.0-win-x64-Setup.exe` | Runs the central LAN server, vault, folders, IPP/AirPrint & tray UI |
+| **Main Host App** | Linux (Debian / Ubuntu) | `DragonGroup-LocalBridge-LAN-1.2.0-linux-amd64.deb` | System-wide Linux Host package with CUPS support |
+| **Main Host App** | Linux (Any Distro) | `DragonGroup-LocalBridge-LAN-1.2.0-linux-x86_64.AppImage` | Portable Linux Host executable with 1-click self-update |
+| **Main Host App** | macOS (Apple Silicon / Intel) | `DragonGroup-LocalBridge-LAN-1.2.0-mac-*.dmg` | Drag-and-drop macOS Host application bundle |
+| **Windows Print Agent** | Client Windows PCs | `DragonGroup-LocalBridge-PrintAgent-1.2.0-win-x64-Setup.exe` | **Tray installer** that shares client PC USB/driver printers to Host |
+| **Android App** | Android Phones & Tablets | `DragonGroup-LocalBridge-LAN.apk` | Native Android file sender, LAN scanner, and print hub |
+| **iPad / iPhone** | iOS 14+ / iPadOS 14+ | *Zero Install (Built-in AirPrint + Safari PWA)* | Native **Share → Print** discovery & web app |
 
+---
+
+## Quick Start — Main Host PC
+
+### Option 1: Install Native Desktop Software (Recommended)
+1. Download the **Main Host App** installer for your OS from Releases.
+2. Launch **DragonGroup LocalBridge LAN**.
+3. Open your host firewall so LAN devices can reach the server:
+   - **Windows (Admin CMD):**
+     ```bat
+     netsh advfirewall firewall add rule name="LocalBridge LAN 3000" dir=in action=allow protocol=TCP localport=3000
+     netsh advfirewall firewall add rule name="LocalBridge AirPrint 631" dir=in action=allow protocol=TCP localport=631
+     netsh advfirewall firewall add rule name="LocalBridge mDNS 5353" dir=in action=allow protocol=UDP localport=5353
+     ```
+   - **Linux (UFW):**
+     ```bash
+     sudo ufw allow 3000/tcp && sudo ufw allow 631/tcp && sudo ufw allow 5353/udp
+     ```
+   - **macOS:** Click **Allow** when macOS prompts for incoming network connections.
+
+### Option 2: Run From Source (Node.js 20+)
 ```bash
 git clone https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector.git
 cd Local-Area-File-Sender-and-Printer-connector
@@ -81,58 +118,109 @@ npm install
 npm run dev
 ```
 
-For production mode or creating desktop shortcuts via scripts:
-- **Linux:** `chmod +x installers/install-linux.sh && ./installers/install-linux.sh`
-- **macOS:** `bash installers/install-macos.command`
-- **Windows:** `installers\install-windows.bat`
+---
+
+## Windows Client Print Agent (`.exe`) — Install & Build Guide
+
+Client Windows PCs with USB or local driver printers **do not need `.bat` files or Node.js**. Install the standalone **`DragonGroup-LocalBridge-PrintAgent-1.2.0-win-x64-Setup.exe`** tray software once:
+
+### How to Download & Install on Client Windows PCs
+1. Open the Main Host dashboard → **Printers & Queue** → click **Download Print Agent (.exe)** *(served directly from the Host via local build or GitHub Host Relay)*, or grab it from **GitHub Releases**.
+2. Run **`DragonGroup-LocalBridge-PrintAgent-1.2.0-win-x64-Setup.exe`** and complete the Setup Wizard.
+3. On first launch (and automatically in the System Tray on every future Windows sign-in):
+   - **Main Host Server URL** defaults to **`http://192.168.1.250:3000`**.
+   - If your Host uses a different IP, update it and click **Save & Connect** (or click **Use 192.168.1.250** to reset).
+   - If the Host has **LAN PIN Protection** enabled, paste a **Pairing Token** generated from **Printers & Queue → Generate Pairing Token**.
+4. Close the window anytime—the Print Agent stays active in the **Windows System Tray**:
+   - Continuously retries every 4 seconds whenever the Host PC reboots or comes online.
+   - Automatically scans Windows Print Spooler drivers every 10 seconds and shares them across the entire network (including **Apple AirPrint** and **Android**).
+
+### How to Compile the Windows Print Agent `.exe` Yourself
+Run on any Windows 10/11 build machine with **Node.js 20+** installed:
+```bat
+cd windows-print-agent
+build-win-agent.bat
+```
+Your compiled setup wizard is output to:
+```text
+windows-print-agent\release\DragonGroup-LocalBridge-PrintAgent-1.2.0-win-x64-Setup.exe
+```
+> **Automatic Host Detection:** Once compiled into `windows-print-agent\release\`, the Main Host server automatically detects and serves that `.exe` to client PCs clicking **Download Print Agent (.exe)**—even on completely offline LANs. *(Or let GitHub Actions compile and attach it automatically via CI!)*
 
 ---
 
-## Building Native Installers & APK Locally
+## Connecting Printers Across Every Device
 
-### Build Desktop Installers (`.deb`, `.AppImage`, `.dmg`, `.exe`)
-Run inside `desktop/` on the target OS:
-- **Linux / macOS:**
-  ```bash
-  cd desktop
-  chmod +x build-installers.sh
-  ./build-installers.sh
-  ```
-- **Windows:**
-  ```bat
-  cd desktop
-  build-installers.bat
-  ```
-Generated installers appear in `desktop/release/`.
-
-### Build Android APK (`DragonGroup-LocalBridge-LAN.apk`)
-Requires **Flutter SDK (stable)** and **Java 21** (automatically preserves `compileSdk = 36` and validates `file_picker: ^10.3.10`):
-- **Linux / macOS:** `cd flutter_app && chmod +x build-android-apk.sh && ./build-android-apk.sh`
-- **Windows:** `cd flutter_app && build-android-apk.bat`
-
-### GitHub Actions Automated Release Pipeline
-1. Push a version tag to trigger full multi-OS desktop + Android APK builds and attach all artifacts to a GitHub Release:
-   ```bash
-   git tag v1.2.0
-   git push origin v1.2.0
-   ```
-2. Or go to **GitHub → Actions → Build Desktop Installers & Release → Run workflow** to build `.deb`, `.AppImage`, `.dmg`, `.exe`, and `.apk` on demand.
+| Client Platform | How to Connect & Print |
+| :--- | :--- |
+| **Apple iPad & iPhone** | Connect to the same Wi-Fi → Open any Photo, PDF, or Safari page → **Share → Print → `DragonGroup - <PrinterName>`**. See full guide: **[`APPLE_AIRPRINT_GUIDE.md`](./APPLE_AIRPRINT_GUIDE.md)**. |
+| **Android Devices** | Enable **Settings → Printing → Default Print Service** (or Mopria) on Wi-Fi to auto-discover `DragonGroup - <PrinterName>`, or paste `ipp://192.168.1.250:3000/ipp/printers/<token>`. Also install `DragonGroup-LocalBridge-LAN.apk` for direct LAN printing & file uploads. |
+| **Windows 10 / 11 Clients** | Open **Settings → Bluetooth & devices → Printers & scanners → Add device** (or click **Use in Apps** on any printer to run the 1-click `.bat` / **Install All Shared Printers** script, or add manually by shared name using the IPP URL). |
+| **macOS Clients** | Open **Printers & Queue → Use in Apps** → select **macOS** → run the downloaded `.command` script, or add via **System Settings → Printers & Scanners → IP (IPP)**. |
+| **Linux Clients** | Open **Printers & Queue → Use in Apps** → select **Linux** → run the downloaded `.sh` script (configures CUPS automatically). |
 
 ---
 
-## Private GitHub Auto-Update Setup
+## Fixed Local IP (`192.168.1.250`) Setup
 
-1. Create a fine-grained GitHub **Personal Access Token (PAT)** with read-only access to `umyanga2005/Local-Area-File-Sender-and-Printer-connector`:
-   - **Contents:** Read-only
-   - **Actions:** Read-only (optional, allows Host Relay to pull CI APK builds even before creating a Release)
-2. Open **DragonGroup LocalBridge LAN** on your Main Host PC → **Setup & Docs** → **Private GitHub Repository Access** → **Add GitHub Token** → paste token → **Save & Check**.
-3. Whenever a new Release is published on GitHub:
-   - **Desktop App:** Click **Update & Install** to download the matching OS installer/archive and install/relaunch automatically.
-   - **Android App:** Open **Check App Updates** (top bar on connected phone or on the Connect screen) → **Check Updates** → **Install APK**. Phones connected to the Main Host use **Host Relay** automatically without storing a PAT on the phone (and optionally support saving a direct PAT for off-LAN checks).
+DragonGroup LocalBridge LAN defaults its Fixed Local IP preset to **`192.168.1.250`** on port **`3000`** so bookmarks, Windows Print Agent `.exe` clients, iPads, and saved OS printer queues never break after router reboots:
+
+1. Open the Host App → **LAN Access & PIN** → **Fixed Local IP & Host Port**.
+2. Keep or click **Use 192.168.1.250** and save.
+3. Pin `192.168.1.250` onto your Host machine using either:
+   - **Router DHCP Reservation (Recommended):** Copy the Host **MAC Address** displayed in **LAN Access & PIN** and reserve `192.168.1.250` in your router's DHCP settings.
+   - **1-Click OS Static IP Script:** Click **Download Windows Static IP (.bat)** / **Linux (.sh)** / **macOS (.command)** inside **LAN Access & PIN**.
+4. *(Safety Guarantee)* If the Host adapter does not yet own `192.168.1.250`, the server displays a clear notice and safely continues listening on `0.0.0.0:3000` so nothing loses connectivity.
 
 ---
 
-## Documentation
+## Building All Installers Locally & GitHub Actions CI
 
-- **[`USER_MANUAL.md`](./USER_MANUAL.md)** — Complete step-by-step Installation & Operations Manual (`.exe`, `.dmg`, `.deb`, `.AppImage`, `.apk`, Printer Gateway, Private GitHub Updates, Troubleshooting)
-- **[`USER_GUIDE.md`](./USER_GUIDE.md)** — Quick-reference setup and LAN sharing guide
+### Local Builds
+- **Main Host Desktop Installers (`.exe`, `.dmg`, `.deb`, `.AppImage`):**
+  - Linux / macOS: `cd desktop && chmod +x build-installers.sh && ./build-installers.sh`
+  - Windows: `cd desktop && build-installers.bat`
+- **Windows Print Agent Installer (`.exe`):**
+  - Windows: `cd windows-print-agent && build-win-agent.bat`
+- **Android APK (`.apk` — requires Flutter SDK + Java 21):**
+  - Linux / macOS: `cd flutter_app && chmod +x build-android-apk.sh && ./build-android-apk.sh`
+  - Windows: `cd flutter_app && build-android-apk.bat`
+
+### GitHub Actions Automated Multi-OS Pipeline
+Go to **GitHub → Actions → Build Desktop Installers & Release → Run workflow**, or push a release tag:
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+GitHub Actions builds all 5 artifacts in parallel (`ubuntu-latest`, `macos-latest`, `windows-latest`, Windows Print Agent `.exe`, and Android `.apk`) and attaches them to the GitHub Release automatically.
+
+---
+
+## Private GitHub Auto-Updater & Host Relay
+
+1. Create a fine-grained GitHub **Personal Access Token (PAT)** with read-only access to this repository (**Contents: Read-only** + optional **Actions: Read-only** for pre-release CI builds).
+2. Open the Main Host App → **Setup & Docs** → **Private GitHub Repository Access** → paste token → **Save & Check**.
+3. Now everything updates and delivers seamlessly over LAN:
+   - **Host Desktop App:** Click **Update & Install** inside **Setup & Docs** when a new Release drops.
+   - **Windows Print Agent (`.exe`):** Client PCs click **Download Print Agent (.exe)** inside **Printers & Queue**—the Host proxies the `.exe` directly from your private GitHub Release or CI artifact.
+   - **Android App (`.apk`):** Phones update inside the app using **Host Relay** with zero GitHub credentials stored on mobile devices.
+
+---
+
+## Documentation Index
+
+| Document | Description |
+| :--- | :--- |
+| **[`APPLE_AIRPRINT_GUIDE.md`](./APPLE_AIRPRINT_GUIDE.md)** | Dedicated step-by-step guide for connecting iPads & iPhones via AirPrint, firewall ports, and router Wi-Fi troubleshooting |
+| **[`USER_MANUAL.md`](./USER_MANUAL.md)** | Complete Installation & Operations Manual (Desktop installers, Print Agent, Printer Gateway, Private GitHub Updates, Data Paths) |
+| **[`USER_GUIDE.md`](./USER_GUIDE.md)** | Quick-start LAN file sharing, Zero-Copy Host Folders, and printer bridge reference |
+
+*Also available inside the running Host web dashboard under **Setup & Docs** for one-click offline download.*
+
+---
+
+## License & Credits
+
+- **License:** MIT License
+- **Author & Owner:** **PPGIAU Karunarathna**
+- **Repository:** [https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector](https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector)

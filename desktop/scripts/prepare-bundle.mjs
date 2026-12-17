@@ -107,10 +107,24 @@ copyDirRecursive(path.join(repoRoot, 'flutter_app'), path.join(appBundleDir, 'fl
   '.dart_tool',
 ]);
 
-for (const docFile of ['USER_GUIDE.md', 'USER_MANUAL.md', 'README.md']) {
+for (const docFile of ['USER_GUIDE.md', 'USER_MANUAL.md', 'APPLE_AIRPRINT_GUIDE.md', 'README.md']) {
   const srcDoc = path.join(repoRoot, docFile);
   if (fs.existsSync(srcDoc)) {
     fs.copyFileSync(srcDoc, path.join(appBundleDir, docFile));
+  }
+}
+
+const agentReleaseDir = path.join(repoRoot, 'windows-print-agent', 'release');
+if (fs.existsSync(agentReleaseDir)) {
+  const exeFiles = fs
+    .readdirSync(agentReleaseDir)
+    .filter((f) => f.toLowerCase().endsWith('.exe'));
+  if (exeFiles.length > 0) {
+    const destAgentDir = path.join(appBundleDir, 'windows-print-agent', 'release');
+    fs.mkdirSync(destAgentDir, { recursive: true });
+    for (const exeFile of exeFiles) {
+      fs.copyFileSync(path.join(agentReleaseDir, exeFile), path.join(destAgentDir, exeFile));
+    }
   }
 }
 

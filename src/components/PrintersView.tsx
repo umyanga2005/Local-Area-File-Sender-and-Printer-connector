@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -19,6 +19,7 @@ import type {
   NetworkInterfaceInfo,
   PrintJob,
   PrinterTarget,
+  WindowsAgentExeStatus,
 } from '../types.ts';
 import {
   formatBytes,
@@ -76,7 +77,10 @@ interface PrintersViewProps {
   onOpenPrintModal: (printerId?: string) => void;
   onDownloadAgent: () => Promise<void>;
   onDownloadWindowsAgentSetup?: (token?: string) => Promise<void>;
+  onCheckWindowsAgentExeStatus?: () => Promise<WindowsAgentExeStatus>;
+  onDownloadWindowsAgentExe?: () => Promise<void>;
   onDownloadAllWindowsPrinters?: (hostAuthority?: string) => Promise<void>;
+  onDownloadAirPrintGuide?: () => Promise<void>;
   onGenerateAgentToken: () => Promise<string>;
 }
 
@@ -138,7 +142,10 @@ export function PrintersView({
   onOpenPrintModal,
   onDownloadAgent,
   onDownloadWindowsAgentSetup,
+  onCheckWindowsAgentExeStatus,
+  onDownloadWindowsAgentExe,
   onDownloadAllWindowsPrinters,
+  onDownloadAirPrintGuide,
   onGenerateAgentToken,
 }: PrintersViewProps) {
   const [scanning, setScanning] = useState(false);
@@ -163,6 +170,28 @@ export function PrintersView({
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedCupsCmd, setCopiedCupsCmd] = useState(false);
   const [setupPrinterId, setSetupPrinterId] = useState<string | null>(null);
+  const [exeStatus, setExeStatus] = useState<WindowsAgentExeStatus | null>(null);
+  const [checkingExe, setCheckingExe] = useState(false);
+  const [downloadingExe, setDownloadingExe] = useState(false);
+
+  useEffect(() => {
+    if (!onCheckWindowsAgentExeStatus) return;
+    let cancelled = false;
+    setCheckingExe(true);
+    void onCheckWindowsAgentExeStatus()
+      .then((info) => {
+        if (!cancelled) setExeStatus(info);
+      })
+      .catch(() => {
+        // non-fatal status check
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingExe(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [onCheckWindowsAgentExeStatus]);
 
   const bridgeDevices = devices.filter((d) => d.kind === 'print-bridge');
   const effectiveBridgeHost = targetBridgeHost || bridgeDevices[0]?.deviceName || '';
@@ -612,7 +641,7 @@ export function PrintersView({
       {/* Workstation USB Driver Print Bridge Banner */}
       <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-6">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5 sm:gap-6">
-          <div className="space-y-2 max-w-2xl min-w-0">
+          <div className="space-y-2.5 max-w-2xl min-w-0">
             <div className="flex items-start sm:items-center gap-2">
               <Laptop className="w-4 h-4 text-blue-400 shrink-0 mt-0.5 sm:mt-0" />
               <h3 className="text-sm font-semibold text-slate-50">
@@ -620,13 +649,63 @@ export function PrintersView({
               </h3>
             </div>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              For printers connected via USB drivers or folders on another Windows, macOS, or Linux
-              PC, run the bridge below. On Windows, download the 1-click{' '}
-              <strong className="text-slate-100">Windows Auto-Start Setup (.bat)</strong> to install
-              Node.js without <code className="font-mono text-xs text-blue-300">winget</code> and
-              run silently at sign-in with automatic host reconnect.
+              Install <strong className="text-slate-100">DragonGroup LocalBridge Print Agent (.exe)</strong>{' '}
+              on client Windows PCs—no <code className="font-mono text-xs text-blue-300">.bat</code>{' '}
+              scripts or Node.js required. It runs silently in the Windows System Tray at startup,
+              defaults to <span className="font-mono text-blue-300">192.168.1.250:3000</span>, and
+              auto-shares local printers whenever the Host is online.
             </p>
-            <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
+            {exeStatus && (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                <span
+                  className={
+                    exeStatus.exeAvailable
+                      ? 'text-emerald-400 font-medium'
+                      : 'text-amber-300 font-medium'
+                  }
+                >
+                  {exeStatus.exeAvailable
+                    ? `Windows .exe Ready${exeStatus.latestTag ? ` (${exeStatus.latestTag})` : ''}`
+                    : 'Windows .exe Not Built Yet'}
+                </span>
+                <span className="text-slate-600" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-slate-400">
+                  {exeStatus.exeAvailable && exeStatus.sizeBytes > 0
+                    ? `${(exeStatus.sizeBytes / (1024 * 1024)).toFixed(1)} MB · ${
+                        exeStatus.source === 'local-host'
+                          ? 'Served from Main Host'
+                          : exeStatus.source === 'github-release'
+                            ? 'Relayed from GitHub Releases'
+                            : 'Relayed from GitHub Actions'
+                      }`
+                    : exeStatus.detail}
+                </span>
+                {onCheckWindowsAgentExeStatus && (
+                  <>
+                    <span className="text-slate-600" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      disabled={checkingExe}
+                      onClick={() => {
+                        setCheckingExe(true);
+                        void onCheckWindowsAgentExeStatus()
+                          .then((info) => setExeStatus(info))
+                          .catch(() => {})
+                          .finally(() => setCheckingExe(false));
+                      }}
+                      className="text-blue-300 hover:text-blue-200 underline underline-offset-2 disabled:opacity-50"
+                    >
+                      {checkingExe ? 'Checking...' : 'Recheck .exe'}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            <div className="mt-2 flex flex-col sm:flex-row sm:items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
               <code className="text-xs font-mono text-slate-200 break-all flex-1">
                 {agentCommand}
               </code>
@@ -642,22 +721,31 @@ export function PrintersView({
           </div>
 
           <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 shrink-0">
-            {onDownloadWindowsAgentSetup && (
+            {onDownloadWindowsAgentExe && (
               <button
                 type="button"
-                onClick={() =>
-                  void onDownloadWindowsAgentSetup(agentToken || undefined).catch((err) =>
-                    setError(
-                      err instanceof Error
-                        ? err.message
-                        : 'Could not download Windows auto-setup.'
+                disabled={downloadingExe}
+                onClick={() => {
+                  setError(null);
+                  setDownloadingExe(true);
+                  void onDownloadWindowsAgentExe()
+                    .catch((err) =>
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Windows Print Agent (.exe) is not ready yet. Run windows-print-agent\\build-win-agent.bat or trigger GitHub Actions.'
+                      )
                     )
-                  )
-                }
-                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+                    .finally(() => setDownloadingExe(false));
+                }}
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Download className="w-4 h-4" />
-                <span>Windows Auto-Start Setup (.bat)</span>
+                <span>
+                  {downloadingExe
+                    ? 'Fetching Windows .exe...'
+                    : 'Download Print Agent (.exe)'}
+                </span>
               </button>
             )}
             <button
@@ -666,8 +754,26 @@ export function PrintersView({
               className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap"
             >
               <Download className="w-4 h-4" />
-              <span>Download Print Bridge (.mjs)</span>
+              <span>Download Bridge Script (.mjs)</span>
             </button>
+            {onDownloadWindowsAgentSetup && (
+              <button
+                type="button"
+                onClick={() =>
+                  void onDownloadWindowsAgentSetup(agentToken || undefined).catch((err) =>
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Could not download Windows script setup.'
+                    )
+                  )
+                }
+                className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-300 bg-[#081020] border border-[#1E3054] hover:bg-[#11203D] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Fallback Script Setup (.bat)</span>
+              </button>
+            )}
             {pinRequired && (
               <button
                 type="button"
@@ -940,6 +1046,7 @@ export function PrintersView({
         onClose={() => setSetupPrinterId(null)}
         onConfigureGateway={onConfigureGateway}
         onDownloadSetupScript={onDownloadSetupScript}
+        onDownloadAirPrintGuide={onDownloadAirPrintGuide}
       />
     </div>
   );

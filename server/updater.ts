@@ -7,6 +7,7 @@ import type {
   AppUpdateStatus,
   MobileApkUpdateInfo,
   UpdateState,
+  WindowsAgentExeStatus,
 } from '../src/types.ts';
 import { UPDATES_DIR, resolveUpdateStagingPath } from './storage.ts';
 
@@ -531,7 +532,11 @@ function selectMatchingOsInstallerAsset(release: GitHubReleaseResponse | null): 
   const arch = process.arch; // x64 | arm64 | ia32
 
   if (process.platform === 'win32') {
-    const exeAssets = assets.filter((a) => a.name.toLowerCase().endsWith('.exe'));
+    const exeAssets = assets.filter(
+      (a) =>
+        a.name.toLowerCase().endsWith('.exe') &&
+        !/print[-_]?agent/i.test(a.name)
+    );
     return (
       exeAssets.find((a) => a.name.toLowerCase().includes(arch)) ||
       exeAssets.find((a) => a.name.toLowerCase().includes('setup')) ||
@@ -1256,6 +1261,7 @@ export async function applyGitHubUpdate(
       'public',
       'USER_GUIDE.md',
       'USER_MANUAL.md',
+      'APPLE_AIRPRINT_GUIDE.md',
     ]);
 
     const overlayDist = path.resolve(liveOverlayDir, 'dist');
@@ -1497,3 +1503,178 @@ export async function fetchRemoteMobileApkFile(
     sizeBytes: apkBytes.length,
   };
 }
+
+export interface RemoteWindowsAgentExeResolution {
+  info: WindowsAgentExeStatus;
+  downloadUrl: string | null;
+  isArtifactZip: boolean;
+}
+
+export async function resolveWindowsAgentExeStatus(
+  provider?: TokenProvider,
+  localExeInfo?: { exists: boolean; sizeBytes: number; filename: string }
+): Promise<RemoteWindowsAgentExeResolution> {
+  const tokenInfo = resolveTokenInfo(provider);
+  const checkedAt = new Date().toISOString();
+  const defaultFilename = `DragonGroup-LocalBridge-PrintAgent-${getCurrentAppVersion()}-win-x64-Setup.exe`;
+
+  const [relResult, headOutcome] = await Promise.all([
+    fetchLatestGitHubRelease(tokenInfo.token),
+    fetchRemoteHeadInfo(tokenInfo.token),
+  ]);
+
+  const latestCommit = headOutcome.kind === 'ok' ? headOutcome.short : null;
+
+  // 1. Prefer PrintAgent .exe asset from the latest GitHub Release
+  const release = relResult.release;
+  const releaseExe = release?.assets?.find(
+    (a) =>
+      a.name.toLowerCase().endsWith('.exe') &&
+      /print[-_]?agent/i.test(a.name)
+  );
+  if (release && releaseExe) {
+    const tag = release.tag_name?.trim() || null;
+    const latestVer = tag ? tag.replace(/^v/i, '') : null;
+    return {
+      downloadUrl: releaseExe.url,
+      isArtifactZip: false,
+      info: {
+        exeAvailable: true,
+        source: 'github-release',
+        filename: releaseExe.name,
+        sizeBytes: releaseExe.size,
+        latestVersion: latestVer,
+        latestTag: tag,
+        latestCommit,
+        checkedAt,
+        tokenConfigured: tokenInfo.source !== 'none',
+        authRequired: false,
+        detail: `Windows Print Agent ${tag || ''} (${(releaseExe.size / (1024 * 1024)).toFixed(1)} MB) ready from GitHub Releases.`,
+      },
+    };
+  }
+
+  // 2. Fallback to locally compiled Windows Print Agent .exe on the Main Host
+  if (localExeInfo?.exists) {
+    return {
+      downloadUrl: null,
+      isArtifactZip: false,
+      info: {
+        exeAvailable: true,
+        source: 'local-host',
+        filename: localExeInfo.filename || defaultFilename,
+        sizeBytes: localExeInfo.sizeBytes,
+        latestVersion: getCurrentAppVersion(),
+        latestTag: `host-v${getCurrentAppVersion()}`,
+        latestCommit,
+        checkedAt,
+        tokenConfigured: tokenInfo.source !== 'none',
+        authRequired: false,
+        detail: `Prebuilt Windows Print Agent (${(localExeInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB) ready on Main Host.`,
+      },
+    };
+  }
+
+  // 3. Fallback to latest GitHub Actions Print Agent artifact if PAT is configured
+  if (tokenInfo.token) {
+    try {
+      const artRes = await fetch(`${GITHUB_API_BASE}/actions/artifacts?per_page=15`, {
+        headers: buildGitHubHeaders(tokenInfo.token),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (artRes.ok) {
+        const data = (await artRes.json()) as { artifacts?: GitHubArtifactItem[] };
+        const matched = (data.artifacts || []).find(
+          (a) => !a.expired && /print[-_]?agent/i.test(a.name)
+        );
+        if (matched) {
+          const artSha = matched.workflow_run?.head_sha?.slice(0, 7) || latestCommit;
+          return {
+            downloadUrl: matched.archive_download_url,
+            isArtifactZip: true,
+            info: {
+              exeAvailable: true,
+              source: 'github-actions',
+              filename: defaultFilename,
+              sizeBytes: matched.size_in_bytes,
+              latestVersion: null,
+              latestTag: artSha ? `build-${artSha}` : 'ci-latest',
+              latestCommit: artSha,
+              checkedAt,
+              tokenConfigured: true,
+              authRequired: false,
+              detail: `Latest Windows Print Agent build (${artSha || 'CI'}) ready via Host Relay.`,
+            },
+          };
+        }
+      }
+    } catch {
+      // ignore artifact check error
+    }
+  }
+
+  const authRequired = relResult.authRequired || headOutcome.kind === 'auth-required';
+  return {
+    downloadUrl: null,
+    isArtifactZip: false,
+    info: {
+      exeAvailable: false,
+      source: 'none',
+      filename: defaultFilename,
+      sizeBytes: 0,
+      latestVersion: release?.tag_name?.replace(/^v/i, '') || null,
+      latestTag: release?.tag_name || null,
+      latestCommit,
+      checkedAt,
+      tokenConfigured: tokenInfo.source !== 'none',
+      authRequired,
+      detail: authRequired
+        ? 'Save a GitHub Personal Access Token in Setup & Docs (or run windows-print-agent\\build-win-agent.bat locally) to deliver the .exe installer.'
+        : 'Windows Print Agent .exe not compiled yet. Run GitHub Actions CI or windows-print-agent\\build-win-agent.bat on a Windows PC.',
+    },
+  };
+}
+
+export async function fetchRemoteWindowsAgentExeFile(
+  provider?: TokenProvider
+): Promise<{ filePath: string; filename: string; sizeBytes: number }> {
+  const resolved = await resolveWindowsAgentExeStatus(provider);
+  if (!resolved.downloadUrl) {
+    throw new Error(
+      resolved.info.detail || 'No Windows Print Agent .exe available from GitHub.'
+    );
+  }
+
+  const tokenInfo = resolveTokenInfo(provider);
+  const accept = resolved.isArtifactZip
+    ? 'application/vnd.github+json'
+    : 'application/octet-stream';
+
+  const rawBytes = await downloadGitHubBinary(
+    resolved.downloadUrl,
+    tokenInfo.token,
+    accept
+  );
+
+  let exeBytes = rawBytes;
+  let filename = resolved.info.filename;
+
+  if (resolved.isArtifactZip) {
+    const extracted = extractFirstMatchingZipEntry(rawBytes, '.exe');
+    if (!extracted) {
+      throw new Error('GitHub Actions artifact ZIP did not contain a Windows .exe installer.');
+    }
+    exeBytes = extracted.data;
+    filename = extracted.name;
+  }
+
+  const safeFilename = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const stagedPath = resolveUpdateStagingPath(`win-agent-${safeFilename}`);
+  fs.writeFileSync(stagedPath, exeBytes);
+  return {
+    filePath: stagedPath,
+    filename: safeFilename,
+    sizeBytes: exeBytes.length,
+  };
+}
+

@@ -45,9 +45,11 @@ import {
   applyGitHubUpdate,
   checkForGitHubUpdates,
   fetchRemoteMobileApkFile,
+  fetchRemoteWindowsAgentExeFile,
   getCurrentAppVersion,
   getCurrentUpdateStatus,
   resolveMobileApkUpdate,
+  resolveWindowsAgentExeStatus,
   type TokenProvider,
 } from './server/updater.ts';
 import {
@@ -3342,6 +3344,114 @@ async function startServer(): Promise<void> {
     return roots;
   };
 
+  const resolvePrebuiltWindowsAgentExe = (): string | null => {
+    for (const root of getResourcesRoots()) {
+      const dirs = [
+        path.resolve(root, 'windows-print-agent', 'release'),
+        path.resolve(root, 'desktop', 'release'),
+      ];
+      for (const dir of dirs) {
+        try {
+          if (!fs.existsSync(dir)) continue;
+          const matches = fs
+            .readdirSync(dir)
+            .filter(
+              (f) =>
+                f.toLowerCase().endsWith('.exe') &&
+                /print[-_]?agent/i.test(f)
+            )
+            .sort()
+            .reverse();
+          for (const fileName of matches) {
+            const fullPath = path.resolve(dir, fileName);
+            if (fs.statSync(fullPath).isFile()) {
+              return fullPath;
+            }
+          }
+        } catch {
+          // skip unreadable directory
+        }
+      }
+    }
+    return null;
+  };
+
+  const getLocalWindowsAgentExeSummary = () => {
+    const exePath = resolvePrebuiltWindowsAgentExe();
+    return {
+      path: exePath,
+      exists: Boolean(exePath),
+      sizeBytes: exePath ? fs.statSync(exePath).size : 0,
+      filename: exePath
+        ? path.basename(exePath)
+        : `DragonGroup-LocalBridge-PrintAgent-${getCurrentAppVersion()}-win-x64-Setup.exe`,
+    };
+  };
+
+  app.get('/api/agent/windows-exe-status', requireAuth, async (_req, res) => {
+    const localExe = getLocalWindowsAgentExeSummary();
+    try {
+      const resolution = await resolveWindowsAgentExeStatus(
+        githubTokenProvider,
+        {
+          exists: localExe.exists,
+          sizeBytes: localExe.sizeBytes,
+          filename: localExe.filename,
+        }
+      );
+      res.json(resolution.info);
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to check Windows Print Agent (.exe) availability.',
+      });
+    }
+  });
+
+  app.get('/api/agent/windows-exe', requireAuth, async (_req, res) => {
+    const localExe = getLocalWindowsAgentExeSummary();
+    try {
+      const resolution = await resolveWindowsAgentExeStatus(
+        githubTokenProvider,
+        {
+          exists: localExe.exists,
+          sizeBytes: localExe.sizeBytes,
+          filename: localExe.filename,
+        }
+      );
+      if (resolution.downloadUrl) {
+        const fetched = await fetchRemoteWindowsAgentExeFile(githubTokenProvider);
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${fetched.filename.replace(/"/g, '')}"`
+        );
+        res.setHeader('Content-Length', String(fetched.sizeBytes));
+        res.sendFile(fetched.filePath);
+        return;
+      }
+      if (localExe.path) {
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${localExe.filename.replace(/"/g, '')}"`
+        );
+        res.sendFile(localExe.path);
+        return;
+      }
+      res.status(404).json({ error: resolution.info.detail });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to download Windows Print Agent (.exe).',
+      });
+    }
+  });
+
   const resolveBundledPath = (segments: string[], checkOverlay = false): string | null => {
     const candidates: string[] = [];
     if (checkOverlay) {
@@ -3392,14 +3502,26 @@ async function startServer(): Promise<void> {
     res.sendFile(resolved);
   });
 
-  app.get('/api/docs/guide', requireAuth, requireHostOrigin, (req, res) => {
-    const docType = req.query.doc === 'manual' ? 'USER_MANUAL.md' : 'USER_GUIDE.md';
+  app.get('/api/docs/guide', requireAuth, (req, res) => {
+    const docQuery = typeof req.query.doc === 'string' ? req.query.doc : '';
+    if (docQuery !== 'airprint' && !isLocalHostAddress(req.ip)) {
+      res.status(403).json({
+        error: 'Only the Main Host desktop can access internal host setup manuals.',
+      });
+      return;
+    }
+    const docType =
+      docQuery === 'airprint'
+        ? 'APPLE_AIRPRINT_GUIDE.md'
+        : docQuery === 'manual'
+          ? 'USER_MANUAL.md'
+          : 'USER_GUIDE.md';
     const guidePath =
       resolveBundledPath([docType], true) ||
       resolveBundledPath(['USER_GUIDE.md'], true) ||
       resolveBundledPath(['USER_MANUAL.md'], true);
     if (!guidePath) {
-      res.status(404).json({ error: 'User guide document not found.' });
+      res.status(404).json({ error: 'Guide document not found.' });
       return;
     }
     const downloadName = path.basename(guidePath);

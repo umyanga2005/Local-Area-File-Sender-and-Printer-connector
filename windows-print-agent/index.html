@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DragonGroup LocalBridge Print Agent</title>
+    <style>
+      :root {
+        --bg: #060b18;
+        --surface: #0d182e;
+        --surface-inset: #081020;
+        --border: #1e3054;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --primary: #2563eb;
+        --primary-hover: #3b82f6;
+        --btn-secondary: #11203d;
+        --ok: #34d399;
+        --warn: #fbbf24;
+        --err: #f87171;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 20px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+      }
+
+      .container {
+        max-width: 640px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 18px 20px;
+      }
+
+      .header-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--text);
+      }
+
+      .subtitle {
+        margin: 4px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .status-line {
+        margin-top: 12px;
+        padding: 10px 12px;
+        background: var(--surface-inset);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .status-ok {
+        color: var(--ok);
+      }
+      .status-warn {
+        color: var(--warn);
+      }
+      .status-err {
+        color: var(--err);
+      }
+
+      .mono {
+        font-family: Consolas, 'JetBrains Mono', monospace;
+        font-variant-numeric: tabular-nums;
+      }
+
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: #cbd5e1;
+        margin-bottom: 6px;
+      }
+
+      .field {
+        margin-bottom: 14px;
+      }
+
+      .input-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      input[type='text'],
+      input[type='password'],
+      input[type='url'] {
+        width: 100%;
+        height: 40px;
+        padding: 0 12px;
+        background: var(--surface-inset);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: var(--text);
+        font-size: 13px;
+        outline: none;
+      }
+
+      input:focus {
+        border-color: var(--primary);
+      }
+
+      .checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 14px 0 16px;
+        font-size: 13px;
+        color: #e2e8f0;
+        cursor: pointer;
+      }
+
+      .checkbox-row input {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--primary);
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      button {
+        min-height: 40px;
+        padding: 0 16px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: var(--btn-secondary);
+        color: var(--text);
+        white-space: nowrap;
+      }
+
+      button:hover {
+        background: #172a4f;
+      }
+
+      button.primary {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: #fff;
+      }
+
+      button.primary:hover {
+        background: var(--primary-hover);
+      }
+
+      .section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+      }
+
+      h2 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+
+      .printer-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .printer-row {
+        padding: 10px 12px;
+        background: var(--surface-inset);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .printer-name {
+        font-weight: 600;
+        font-size: 13px;
+        color: var(--text);
+      }
+
+      .printer-meta {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      .empty {
+        padding: 14px;
+        background: var(--surface-inset);
+        border: 1px dashed var(--border);
+        border-radius: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .feedback {
+        font-size: 12px;
+        margin-top: 10px;
+        color: var(--ok);
+      }
+
+      .footer-note {
+        font-size: 12px;
+        color: var(--muted);
+        text-align: center;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <section class="card">
+        <div class="header-row">
+          <div>
+            <h1>DragonGroup LocalBridge Print Agent</h1>
+            <p class="subtitle">
+              Automatically shares this PC&apos;s local &amp; USB printers with your LAN Host
+            </p>
+          </div>
+          <span id="versionLabel" class="mono subtitle">v1.2.0</span>
+        </div>
+
+        <div class="status-line">
+          <span id="statusText" class="status-warn">Connecting...</span>
+          <span id="jobsLabel" class="mono subtitle">0 jobs printed</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <form id="configForm">
+          <div class="field">
+            <label for="serverUrlInput">Main Host Server URL</label>
+            <div class="input-row">
+              <input
+                id="serverUrlInput"
+                type="url"
+                required
+                placeholder="http://192.168.1.250:3000"
+                class="mono"
+              />
+              <button type="button" id="presetIpBtn">Use 192.168.1.250</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="deviceNameInput">This Workstation Name (shown on Host)</label>
+            <input id="deviceNameInput" type="text" required placeholder="Office-PC" />
+          </div>
+
+          <div class="field">
+            <label for="tokenInput">Pairing Token (only if Host LAN PIN is enabled)</label>
+            <input
+              id="tokenInput"
+              type="text"
+              placeholder="Optional pairing token from Host Printers & Queue"
+              class="mono"
+            />
+          </div>
+
+          <label class="checkbox-row">
+            <input id="autoStartCheckbox" type="checkbox" checked />
+            <span>Start silently in Windows System Tray at sign-in and auto-connect</span>
+          </label>
+
+          <div class="actions">
+            <button type="submit" class="primary">Save &amp; Connect</button>
+            <button type="button" id="rescanBtn">Rescan Printers</button>
+            <button type="button" id="pauseBtn">Pause Sharing</button>
+            <button type="button" id="openHostBtn">Open Host Dashboard</button>
+          </div>
+
+          <div id="feedbackMsg" class="feedback" hidden></div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="section-head">
+          <h2>Detected Windows Printers (<span id="printerCount" class="mono">0</span>)</h2>
+        </div>
+        <div id="printerList" class="printer-list"></div>
+      </section>
+
+      <p class="footer-note">
+        Closing this window minimizes the agent to the Windows System Tray so printers stay shared.
+      </p>
+    </main>
+
+    <script>
+      const serverUrlInput = document.getElementById('serverUrlInput');
+      const deviceNameInput = document.getElementById('deviceNameInput');
+      const tokenInput = document.getElementById('tokenInput');
+      const autoStartCheckbox = document.getElementById('autoStartCheckbox');
+      const statusText = document.getElementById('statusText');
+      const jobsLabel = document.getElementById('jobsLabel');
+      const versionLabel = document.getElementById('versionLabel');
+      const printerCount = document.getElementById('printerCount');
+      const printerList = document.getElementById('printerList');
+      const feedbackMsg = document.getElementById('feedbackMsg');
+      const pauseBtn = document.getElementById('pauseBtn');
+
+      let formDirty = false;
+      let currentPaused = false;
+
+      function escapeHtml(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      function showFeedback(text, isError) {
+        feedbackMsg.textContent = text;
+        feedbackMsg.style.color = isError ? 'var(--err)' : 'var(--ok)';
+        feedbackMsg.hidden = false;
+        window.setTimeout(() => {
+          feedbackMsg.hidden = true;
+        }, 3000);
+      }
+
+      function renderPayload(payload, syncFormFields) {
+        if (!payload) return;
+        const { config, agent, appVersion } = payload;
+        if (appVersion) {
+          versionLabel.textContent = `v${appVersion}`;
+        }
+
+        currentPaused = Boolean(config?.paused);
+        pauseBtn.textContent = currentPaused ? 'Resume Sharing' : 'Pause Sharing';
+
+        if (syncFormFields || !formDirty) {
+          serverUrlInput.value = config?.serverUrl || 'http://192.168.1.250:3000';
+          deviceNameInput.value = config?.deviceName || '';
+          tokenInput.value = config?.pairingToken || '';
+          autoStartCheckbox.checked = config?.autoStartAtLogin !== false;
+        }
+
+        statusText.className =
+          agent?.status === 'connected'
+            ? 'status-ok'
+            : agent?.status === 'auth-error'
+              ? 'status-err'
+              : 'status-warn';
+        statusText.textContent = agent?.detail || 'Checking status...';
+        jobsLabel.textContent = `${agent?.jobsCompleted || 0} job${agent?.jobsCompleted === 1 ? '' : 's'} printed`;
+
+        const printers = Array.isArray(agent?.printers) ? agent.printers : [];
+        printerCount.textContent = String(printers.length);
+        if (printers.length === 0) {
+          printerList.innerHTML =
+            '<div class="empty">No local Windows printers found yet. Connect a USB or driver printer in Windows Settings, then click Rescan Printers.</div>';
+          return;
+        }
+
+        printerList.innerHTML = printers
+          .map(
+            (p) => `
+            <div class="printer-row">
+              <div>
+                <div class="printer-name">${escapeHtml(p.name)}${p.isDefault ? ' (Default)' : ''}</div>
+                <div class="printer-meta">${escapeHtml(p.driverDetail || 'Windows Driver')}</div>
+              </div>
+              <span class="${p.status === 'ready' ? 'status-ok' : p.status === 'offline' ? 'status-err' : 'status-warn'}">
+                ${escapeHtml(p.status === 'ready' ? 'Ready' : p.status === 'offline' ? 'Offline' : 'Busy')}
+              </span>
+            </div>`
+          )
+          .join('');
+      }
+
+      for (const el of [serverUrlInput, deviceNameInput, tokenInput, autoStartCheckbox]) {
+        el.addEventListener('input', () => {
+          formDirty = true;
+        });
+        el.addEventListener('change', () => {
+          formDirty = true;
+        });
+      }
+
+      document.getElementById('presetIpBtn').addEventListener('click', () => {
+        serverUrlInput.value = 'http://192.168.1.250:3000';
+        formDirty = true;
+      });
+
+      document.getElementById('configForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          const next = await window.printAgentApi.saveConfig({
+            serverUrl: serverUrlInput.value.trim(),
+            deviceName: deviceNameInput.value.trim(),
+            pairingToken: tokenInput.value.trim(),
+            autoStartAtLogin: autoStartCheckbox.checked,
+          });
+          formDirty = false;
+          renderPayload(next, true);
+          showFeedback('Settings saved and reconnecting to Host.');
+        } catch (err) {
+          showFeedback(err?.message || 'Invalid Host URL.', true);
+        }
+      });
+
+      document.getElementById('rescanBtn').addEventListener('click', async () => {
+        const next = await window.printAgentApi.rescanPrinters();
+        renderPayload(next, false);
+        showFeedback('Windows printers rescanned.');
+      });
+
+      pauseBtn.addEventListener('click', async () => {
+        const next = await window.printAgentApi.setPaused(!currentPaused);
+        renderPayload(next, false);
+      });
+
+      document.getElementById('openHostBtn').addEventListener('click', () => {
+        void window.printAgentApi.openHostInBrowser();
+      });
+
+      window.printAgentApi.onStateChange((payload) => {
+        renderPayload(payload, false);
+      });
+
+      void window.printAgentApi.getState().then((payload) => {
+        renderPayload(payload, true);
+      });
+    </script>
+  </body>
+</html>

@@ -26,6 +26,8 @@ interface SetupDocsViewProps {
   onDownloadInstaller: (os: 'linux' | 'macos' | 'windows') => Promise<void>;
   onDownloadUserGuide: () => Promise<void>;
   onDownloadUserManual: () => Promise<void>;
+  onDownloadAirPrintGuide: () => Promise<void>;
+  onDownloadWindowsAgentExe?: () => Promise<void>;
   onOpenAndroidModal: () => void;
 }
 
@@ -75,17 +77,19 @@ const OS_META: Record<
   },
   windows: {
     label: 'Windows 10 & Windows 11',
-    nativePackages: '.exe (NSIS Setup Wizard with Start Menu & Desktop Shortcuts)',
+    nativePackages:
+      'Host: .exe Setup Wizard · Client PCs: PrintAgent .exe (System Tray + Auto-Start)',
     fileName: 'install-windows.bat',
-    launcherResult: 'Full Windows Installer (.exe) or "LocalBridge LAN" Desktop shortcut',
+    launcherResult: 'Full Windows Host (.exe) & Client Print Agent (.exe) with Start Menu & Tray Auto-Start',
     runCommand: 'installers\\install-windows.bat',
-    nativeBuildCommand: 'cd desktop && build-installers.bat',
+    nativeBuildCommand:
+      'cd windows-print-agent && build-win-agent.bat   (or cd desktop && build-installers.bat)',
     firewallNote:
       'netsh advfirewall firewall add rule name="LocalBridge LAN 3000" dir=in action=allow protocol=TCP localport=3000',
     steps: [
-      'Desktop Software (.exe): Download DragonGroup-LocalBridge-LAN-Setup.exe from GitHub Releases (or build locally via desktop\\build-installers.bat) — no Node.js required on the target PC.',
-      'Run the Setup Wizard to install into Program Files with Start Menu & Desktop shortcuts, or run installers\\install-windows.bat for source mode.',
-      'Launch DragonGroup LocalBridge LAN from your Desktop. Click Update & Install anytime when a new private GitHub Release is published.',
+      'Main Host Software (.exe): Download DragonGroup-LocalBridge-LAN-Setup.exe from GitHub Releases (or run desktop\\build-installers.bat).',
+      'Client Windows Print Agent (.exe): Install DragonGroup-LocalBridge-PrintAgent-Setup.exe on any Windows PC to auto-share its USB/driver printers in the System Tray (pre-configured for 192.168.1.250:3000, zero .bat or Node.js required).',
+      'Build Print Agent (.exe) locally anytime on Windows by running windows-print-agent\\build-win-agent.bat or trigger GitHub Actions.',
     ],
   },
 };
@@ -100,6 +104,8 @@ export function SetupDocsView({
   onDownloadInstaller,
   onDownloadUserGuide,
   onDownloadUserManual,
+  onDownloadAirPrintGuide,
+  onDownloadWindowsAgentExe,
   onOpenAndroidModal,
 }: SetupDocsViewProps) {
   const [selectedOs, setSelectedOs] = useState<OsTarget>('linux');
@@ -150,6 +156,17 @@ export function SetupDocsView({
       await onDownloadUserManual();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not download User Manual.');
+    }
+  };
+
+  const handleDownloadAirPrint = async () => {
+    setError(null);
+    try {
+      await onDownloadAirPrintGuide();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not download Apple AirPrint Guide.'
+      );
     }
   };
 
@@ -254,6 +271,14 @@ export function SetupDocsView({
           >
             <Smartphone className="w-4 h-4 text-blue-400" />
             <span>Android App</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleDownloadAirPrint()}
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4 text-emerald-400" />
+            <span>iPad &amp; iPhone Guide</span>
           </button>
           <button
             type="button"
@@ -512,14 +537,35 @@ export function SetupDocsView({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleDownloadInstaller(selectedOs)}
-              className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download {info.fileName}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {selectedOs === 'windows' && onDownloadWindowsAgentExe && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    void onDownloadWindowsAgentExe().catch((err) =>
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Windows Print Agent (.exe) not compiled yet.'
+                      )
+                    );
+                  }}
+                  className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Print Agent (.exe)</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleDownloadInstaller(selectedOs)}
+                className="w-full sm:w-auto min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download {info.fileName}</span>
+              </button>
+            </div>
           </div>
 
           <ol className="space-y-2 text-xs sm:text-sm text-slate-300 list-decimal list-inside">

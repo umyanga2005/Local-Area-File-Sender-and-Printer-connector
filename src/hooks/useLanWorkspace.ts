@@ -13,6 +13,7 @@ import type {
   PrinterTarget,
   SecurityStatus,
   SharedFile,
+  WindowsAgentExeStatus,
   WorkspaceSnapshot,
   WsServerMessage,
 } from '../types.ts';
@@ -1164,9 +1165,58 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const checkWindowsAgentExeStatus = useCallback(async (): Promise<WindowsAgentExeStatus> => {
+    const res = await fetch('/api/agent/windows-exe-status', {
+      headers: authHeaders(),
+    });
+    const data = await readJsonSafe<WindowsAgentExeStatus & { error?: string }>(
+      res,
+      'Could not check Windows Print Agent (.exe) availability.'
+    );
+    if (!res.ok) {
+      throw new Error(
+        data.error || 'Could not check Windows Print Agent (.exe) availability.'
+      );
+    }
+    return data;
+  }, [authHeaders]);
+
+  const downloadWindowsAgentExe = useCallback(async () => {
+    const res = await fetch('/api/agent/windows-exe', {
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const errData = await readJsonSafe<{ error?: string }>(
+        res,
+        'Windows Print Agent (.exe) could not be downloaded.'
+      ).catch(() => ({ error: 'Windows Print Agent (.exe) could not be downloaded.' }));
+      throw new Error(
+        errData.error || 'Windows Print Agent (.exe) could not be downloaded.'
+      );
+    }
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/i);
+    const filename =
+      match?.[1] || 'DragonGroup-LocalBridge-PrintAgent-1.2.0-win-x64-Setup.exe';
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }, [authHeaders]);
+
   const downloadUserGuide = useCallback(
-    async (docType: 'guide' | 'manual' = 'guide') => {
-      const qs = docType === 'manual' ? 'doc=manual&download=1' : 'download=1';
+    async (docType: 'guide' | 'manual' | 'airprint' = 'guide') => {
+      const qs =
+        docType === 'airprint'
+          ? 'doc=airprint&download=1'
+          : docType === 'manual'
+            ? 'doc=manual&download=1'
+            : 'download=1';
       const res = await fetch(`/api/docs/guide?${qs}`, {
         headers: authHeaders(),
       });
@@ -1176,7 +1226,12 @@ export function useLanWorkspace() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = docType === 'manual' ? 'USER_MANUAL.md' : 'USER_GUIDE.md';
+      a.download =
+        docType === 'airprint'
+          ? 'APPLE_AIRPRINT_GUIDE.md'
+          : docType === 'manual'
+            ? 'USER_MANUAL.md'
+            : 'USER_GUIDE.md';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1508,6 +1563,8 @@ export function useLanWorkspace() {
     submitPrintJob,
     downloadAgentScript,
     downloadWindowsAgentSetup,
+    checkWindowsAgentExeStatus,
+    downloadWindowsAgentExe,
     downloadAllWindowsPrintersScript,
     generateAgentToken,
     downloadInstaller,

@@ -78,6 +78,8 @@ export default function App() {
     submitPrintJob,
     downloadAgentScript,
     downloadWindowsAgentSetup,
+    checkWindowsAgentExeStatus,
+    downloadWindowsAgentExe,
     downloadAllWindowsPrintersScript,
     generateAgentToken,
     downloadInstaller,
@@ -796,7 +798,10 @@ export default function App() {
               onOpenPrintModal={openPrintForPrinter}
               onDownloadAgent={downloadAgentScript}
               onDownloadWindowsAgentSetup={downloadWindowsAgentSetup}
+              onCheckWindowsAgentExeStatus={checkWindowsAgentExeStatus}
+              onDownloadWindowsAgentExe={downloadWindowsAgentExe}
               onDownloadAllWindowsPrinters={downloadAllWindowsPrintersScript}
+              onDownloadAirPrintGuide={() => downloadUserGuide('airprint')}
               onGenerateAgentToken={generateAgentToken}
             />
           )}
@@ -836,6 +841,8 @@ export default function App() {
               onDownloadInstaller={downloadInstaller}
               onDownloadUserGuide={() => downloadUserGuide('guide')}
               onDownloadUserManual={() => downloadUserGuide('manual')}
+              onDownloadAirPrintGuide={() => downloadUserGuide('airprint')}
+              onDownloadWindowsAgentExe={downloadWindowsAgentExe}
               onOpenAndroidModal={() => setAndroidModalOpen(true)}
             />
           )}

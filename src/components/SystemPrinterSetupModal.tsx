@@ -31,6 +31,7 @@ interface SystemPrinterSetupModalProps {
     osTarget: 'windows' | 'macos' | 'linux',
     hostAuthority?: string
   ) => Promise<void>;
+  onDownloadAirPrintGuide?: () => Promise<void>;
 }
 
 function detectClientOs(): 'windows' | 'macos' | 'linux' {
@@ -49,6 +50,7 @@ export function SystemPrinterSetupModal({
   onClose,
   onConfigureGateway,
   onDownloadSetupScript,
+  onDownloadAirPrintGuide,
 }: SystemPrinterSetupModalProps) {
   const [selectedOs, setSelectedOs] = useState<'windows' | 'macos' | 'linux'>(() =>
     detectClientOs()
@@ -340,12 +342,33 @@ export function SystemPrinterSetupModal({
           </div>
 
           {/* 3. Apple iPad & iPhone Native AirPrint */}
-          <div className="space-y-2 pt-4 border-t border-[#1E3054]">
-            <div className="flex items-center gap-2">
-              <Printer className="w-4 h-4 text-emerald-400 shrink-0" />
-              <h3 className="text-sm font-semibold text-slate-100">
-                Apple iPad &amp; iPhone (Native AirPrint)
-              </h3>
+          <div className="space-y-2.5 pt-4 border-t border-[#1E3054]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Printer className="w-4 h-4 text-emerald-400 shrink-0" />
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Apple iPad &amp; iPhone (Native AirPrint)
+                </h3>
+              </div>
+              {onDownloadAirPrintGuide && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void onDownloadAirPrintGuide().catch((err) =>
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Could not download Apple AirPrint guide.'
+                      )
+                    )
+                  }
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Download iPad / iPhone Guide</span>
+                </button>
+              )}
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               On iPad or iPhone connected to the same Wi-Fi network, open any photo, PDF, Safari

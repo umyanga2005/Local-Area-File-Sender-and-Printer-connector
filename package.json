@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "desktop:build:linux": "bash desktop/build-installers.sh",
-    "desktop:build:mac": "bash desktop/build-installers.sh"
+    "desktop:build:mac": "bash desktop/build-installers.sh",
+    "agent:win:prepare": "node windows-print-agent/scripts/prepare-agent.mjs"
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.3.1",

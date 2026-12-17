@@ -1,0 +1,53 @@
+{
+  "name": "dragongroup-localbridge-print-agent",
+  "version": "1.2.0",
+  "description": "DragonGroup LocalBridge LAN — Windows Workstation Print Agent",
+  "author": "PPGIAU Karunarathna <isurukarunarathna2050@gmail.com>",
+  "homepage": "https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector",
+  "license": "MIT",
+  "main": "main.cjs",
+  "scripts": {
+    "prepare:agent": "node scripts/prepare-agent.mjs",
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.dragongroup.localbridge.printagent",
+    "productName": "DragonGroup LocalBridge Print Agent",
+    "copyright": "Copyright © PPGIAU Karunarathna",
+    "directories": {
+      "output": "release",
+      "buildResources": "build-resources"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "index.html",
+      "agent-core.mjs",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build-resources/icon.ico",
+      "artifactName": "DragonGroup-LocalBridge-PrintAgent-${version}-win-${arch}-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "shortcutName": "DragonGroup LocalBridge Print Agent",
+      "uninstallDisplayName": "DragonGroup LocalBridge Print Agent"
+    }
+  }
+}

@@ -152,15 +152,16 @@ Tap the **Update icon** in the workspace top bar (or **Check App Updates** on th
 
 ### 7.1 Sharing USB & Network Printers
 - **Host PC Printers:** Installed Windows Spooler / macOS & Linux CUPS printers appear automatically in **Printers & Queue**. Click **Rescan Drivers** after plugging in a USB printer.
-- **USB Printers on Another Workstation:** Download `localbridge-print-agent.mjs` from **Printers & Queue** and run it on the workstation connected to that USB printer (`node localbridge-print-agent.mjs --server http://<host-ip>:3000`).
-- **Network IP Printers:** Click **Add Network / Test Printer** to register Raw TCP (port `9100`) or IPP (port `631`) printers.
+- **USB Printers on Another Windows PC (Recommended `.exe` Installer):** Download **`DragonGroup-LocalBridge-PrintAgent-1.2.0-win-x64-Setup.exe`** from **Printers & Queue** (or GitHub Releases, or compile via `windows-print-agent\build-win-agent.bat`). It installs as a Windows System Tray app, pre-fills `http://192.168.1.250:3000`, auto-starts at login, and automatically reconnects whenever the Host comes online. *(For macOS/Linux clients, download `localbridge-print-agent.mjs` and run `node localbridge-print-agent.mjs --server http://192.168.1.250:3000`.)*
+- **Network IP Printers:** Click **Add System / Network Printer** to register Raw TCP (port `9100`) or IPP (port `631`) printers.
 
-### 7.2 Printing From Adobe Acrobat Reader, Chrome, Edge, Word & LibreOffice
+### 7.2 Printing From Adobe Acrobat Reader, Browsers, Office, iPad/iPhone & Android
 1. Open **Printers & Queue** and click **Use in Apps** on any shared printer.
-2. Each printer has a **unique per-printer IPP URL** containing a secret token (`http://<host-ip>:3000/ipp/printers/<token>`), allowing OS print dialogs to print securely even when workspace LAN PIN protection is turned on.
-3. Choose one of two quick setup options:
-   - **1-Click OS Setup Script:** Download the Windows (`.bat`), macOS (`.command`), or Linux (`.sh`) script and run it on the client computer. It installs `DragonGroup - <PrinterName>` directly into Windows Printers & Scanners / macOS & Linux CUPS.
-   - **Manual Raw TCP 9100 Port:** Toggle **Raw TCP 9100 Port** (`9101+`) on the printer's **Use in Apps** modal and add a Standard TCP/IP Port in Windows Devices and Printers.
+2. Each printer has a **unique per-printer IPP URL** containing a secret token (`http://192.168.1.250:3000/ipp/printers/<token>`), allowing OS print dialogs to print securely even when workspace LAN PIN protection is turned on.
+3. Choose the matching client method:
+   - **Apple iPad & iPhone (AirPrint):** Tap **Share → Print → `DragonGroup - <PrinterName>`** on any app over the same Wi-Fi. See [`APPLE_AIRPRINT_GUIDE.md`](./APPLE_AIRPRINT_GUIDE.md) for firewall and Wi-Fi setup.
+   - **Android:** Enable **Default Print Service** (or Mopria) on Wi-Fi, or add by URL (`ipp://192.168.1.250:3000/ipp/printers/<token>`).
+   - **Windows / macOS / Linux:** Use the **1-Click OS Setup Script** (`.bat`, `.command`, or `.sh`), Windows **Add a printer** wizard, or optional **Raw TCP 9100 Port** (`9101+`).
 4. Once added, open any PDF in **Adobe Acrobat Reader**, webpage in **Chrome/Edge**, or document in **Word/LibreOffice**, press `Ctrl+P` / `Cmd+P`, and choose **`DragonGroup - <PrinterName>`**.
 
 ---
