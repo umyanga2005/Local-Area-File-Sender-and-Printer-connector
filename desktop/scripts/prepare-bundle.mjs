@@ -142,7 +142,7 @@ fs.writeFileSync(
   JSON.stringify(
     {
       name: 'localbridge-server-runtime',
-      version: rootPkg.version || '1.2.0',
+      version: rootPkg.version || '1.2.1',
       private: true,
       type: 'module',
       dependencies: runtimeDeps,
@@ -167,7 +167,7 @@ fs.writeFileSync(
   path.join(appBundleDir, 'build-meta.json'),
   JSON.stringify(
     {
-      version: rootPkg.version || '1.2.0',
+      version: rootPkg.version || '1.2.1',
       commitSha,
       builtAt: new Date().toISOString(),
     },

@@ -128,6 +128,16 @@ if [ -n "$FILE_PICKER_DIR" ]; then
   fi
 fi
 
+# 4. Pre-build Dart verification gate (fails in seconds before Gradle/NDK download)
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  GIT_REF="${GITHUB_REF:-$(git symbolic-ref --short HEAD 2>/dev/null || git describe --tags --exact-match 2>/dev/null || echo detached)}"
+  echo "Source revision: ${GIT_REF} (${GIT_SHA})"
+fi
+
+echo "Running fast-fail Dart pre-build check (flutter analyze)..."
+flutter analyze --no-fatal-infos --no-fatal-warnings
+
 echo "Building release Android APK..."
 flutter build apk --release
 

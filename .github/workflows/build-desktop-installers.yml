@@ -2,6 +2,16 @@ name: Build Desktop Installers & Release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release with all installers & Android APK'
+        type: boolean
+        default: true
+      release_tag:
+        description: 'Release tag (leave empty to auto-use v<package.json version>, e.g. v1.2.1)'
+        type: string
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -110,10 +120,32 @@ jobs:
           path: flutter_app/DragonGroup-LocalBridge-LAN.apk
 
   publish-github-release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
     needs: [build-desktop, build-windows-print-agent, build-android-apk]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${INPUT_RELEASE_TAG}" ]; then
+            TAG="${INPUT_RELEASE_TAG}"
+          else
+            PKG_VER="$(node -p "require('./package.json').version")"
+            TAG="v${PKG_VER}"
+          fi
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${TAG}"
+          fi
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Publishing GitHub Release for tag: ${TAG} (commit: ${GITHUB_SHA})"
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -129,5 +161,7 @@ jobs:
       - name: Attach installers & APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.tag.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           files: upload-files/*
           generate_release_notes: true
