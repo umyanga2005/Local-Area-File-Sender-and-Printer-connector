@@ -1081,6 +1081,51 @@ export function useLanWorkspace() {
     URL.revokeObjectURL(url);
   }, [authHeaders]);
 
+  const downloadWindowsAgentSetup = useCallback(
+    async (pairingToken?: string) => {
+      const qs = pairingToken ? `?token=${encodeURIComponent(pairingToken)}` : '';
+      const res = await fetch(`/api/agent/windows-setup${qs}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error('Failed to download Windows Print Agent auto-setup.');
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'localbridge-agent-setup-windows.bat';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+    },
+    [authHeaders]
+  );
+
+  const downloadAllWindowsPrintersScript = useCallback(
+    async (hostAuthority?: string) => {
+      const qs = hostAuthority ? `?host=${encodeURIComponent(hostAuthority)}` : '';
+      const res = await fetch(`/api/printers/windows-setup-all${qs}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error('Failed to download all-printers Windows script.');
+      const disp = res.headers.get('Content-Disposition') || '';
+      const match = disp.match(/filename="([^"]+)"/i);
+      const filename = match?.[1] || 'DragonGroup-All-Shared-Printers-windows.bat';
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+    },
+    [authHeaders]
+  );
+
   const generateAgentToken = useCallback(async (): Promise<string> => {
     const res = await fetch('/api/agent/token', {
       method: 'POST',
@@ -1462,6 +1507,8 @@ export function useLanWorkspace() {
     downloadPrinterSetupScript,
     submitPrintJob,
     downloadAgentScript,
+    downloadWindowsAgentSetup,
+    downloadAllWindowsPrintersScript,
     generateAgentToken,
     downloadInstaller,
     downloadUserGuide,

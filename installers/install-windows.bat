@@ -24,12 +24,15 @@ echo ==================================================
 where node >nul 2>nul
 if errorlevel 1 (
   echo.
-  echo Node.js 20+ is required on the host PC.
-  echo Install quickly via PowerShell:
-  echo   winget install OpenJS.NodeJS.LTS
-  echo Or download from https://nodejs.org
-  pause
-  exit /b 1
+  echo Node.js 20+ not found. Installing Node.js LTS automatically without winget...
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $arch = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' }; $idx = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -TimeoutSec 20; $lts = $idx | Where-Object { $_.lts -ne $false } | Select-Object -First 1; $ver = $lts.version; $msiUrl = \"https://nodejs.org/dist/$ver/node-$ver-$arch.msi\"; $out = Join-Path $env:TEMP \"node-$ver-$arch.msi\"; Write-Host \"Downloading $msiUrl ...\"; try { curl.exe -fSL --connect-timeout 20 $msiUrl -o $out } catch { Invoke-WebRequest -UseBasicParsing -Uri $msiUrl -OutFile $out }; if (-not (Test-Path $out)) { throw 'Download failed' }; $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $out, '/qn', '/norestart') -Wait -PassThru; if ($p.ExitCode -ne 0) { Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $out, '/passive', '/norestart') -Wait }"
+  set "PATH=%PATH%;%ProgramFiles%\nodejs;%ProgramFiles(x86)%\nodejs;%LOCALAPPDATA%\Programs\nodejs"
+  where node >nul 2>nul
+  if errorlevel 1 (
+    echo Could not verify Node.js automatically. Please install Node.js LTS from https://nodejs.org/ and re-run.
+    pause
+    exit /b 1
+  )
 )
 
 cd /d "%APP_DIR%"
@@ -77,6 +80,7 @@ powershell -NoProfile -Command "$png = '%APP_DIR%\public\pwa-512x512.png'; if (-
 echo.
 echo Installation complete!
 echo   - Double-click 'DragonGroup LocalBridge LAN' on your Desktop to start and open the app.
+echo   - Default Fixed Local IP preset: 192.168.1.250 (port 3000).
 echo   - If Windows Defender Firewall prompts on first run, allow Private networks.
 echo   - Optional firewall command (Run as Administrator):
 echo       netsh advfirewall firewall add rule name="LocalBridge LAN 3000" dir=in action=allow protocol=TCP localport=3000

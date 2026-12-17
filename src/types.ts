@@ -269,6 +269,7 @@ export interface WorkspaceSnapshot {
   updateStatus?: AppUpdateStatus;
   mdnsActive?: boolean;
   mdnsHostname?: string;
+  ippPort631Active?: boolean;
 }
 
 export type WsClientMessage =

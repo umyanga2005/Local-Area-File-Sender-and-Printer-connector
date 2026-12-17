@@ -77,6 +77,8 @@ export default function App() {
     downloadPrinterSetupScript,
     submitPrintJob,
     downloadAgentScript,
+    downloadWindowsAgentSetup,
+    downloadAllWindowsPrintersScript,
     generateAgentToken,
     downloadInstaller,
     downloadUserGuide,
@@ -779,6 +781,7 @@ export default function App() {
               autoSharePrinters={security?.autoSharePrinters ?? true}
               mdnsActive={snapshot?.mdnsActive}
               mdnsHostname={snapshot?.mdnsHostname}
+              ippPort631Active={snapshot?.ippPort631Active}
               osSpoolerAvailable={snapshot?.osSpoolerAvailable ?? false}
               osSpoolerMessage={snapshot?.osSpoolerMessage ?? 'Checking local spooler...'}
               networkInterfaces={networkInterfaces}
@@ -792,6 +795,8 @@ export default function App() {
               onDownloadSetupScript={downloadPrinterSetupScript}
               onOpenPrintModal={openPrintForPrinter}
               onDownloadAgent={downloadAgentScript}
+              onDownloadWindowsAgentSetup={downloadWindowsAgentSetup}
+              onDownloadAllWindowsPrinters={downloadAllWindowsPrintersScript}
               onGenerateAgentToken={generateAgentToken}
             />
           )}

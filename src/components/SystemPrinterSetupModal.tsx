@@ -269,7 +269,9 @@ export function SystemPrinterSetupModal({
                   <>
                     Downloads a <code className="font-mono text-slate-100">.bat</code> script that
                     registers <span className="font-mono text-slate-200">{ippHttpUrl}</span> using
-                    Windows IPP Class Driver (no extra software required).
+                    Microsoft IPP Class Driver (or open{' '}
+                    <strong className="text-slate-100">Windows Settings → Printers &amp; scanners → Add device → Add manually → Select a shared printer by name</strong>{' '}
+                    and paste the URL above).
                   </>
                 )}
                 {selectedOs === 'macos' && (
@@ -337,7 +339,27 @@ export function SystemPrinterSetupModal({
             )}
           </div>
 
-          {/* 3. Android / Mobile System Print Hint */}
+          {/* 3. Apple iPad & iPhone Native AirPrint */}
+          <div className="space-y-2 pt-4 border-t border-[#1E3054]">
+            <div className="flex items-center gap-2">
+              <Printer className="w-4 h-4 text-emerald-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                Apple iPad &amp; iPhone (Native AirPrint)
+              </h3>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              On iPad or iPhone connected to the same Wi-Fi network, open any photo, PDF, Safari
+              page, or Mail attachment, tap <strong className="text-slate-100">Share → Print</strong>,
+              and choose{' '}
+              <span className="font-mono text-emerald-300">
+                DragonGroup - {printer.name}
+              </span>{' '}
+              directly. Apple UNIRAST (<code className="font-mono text-slate-200">image/urf</code>)
+              jobs are converted automatically on the host—no iOS app install needed.
+            </p>
+          </div>
+
+          {/* 4. Android / Mobile System Print Hint */}
           <div className="space-y-2 pt-4 border-t border-[#1E3054]">
             <div className="flex items-center gap-2">
               <Smartphone className="w-4 h-4 text-blue-400 shrink-0" />
@@ -346,9 +368,10 @@ export function SystemPrinterSetupModal({
               </h3>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
-              Open <strong className="text-slate-100">Android Settings → Printing → Default Print Service</strong>{' '}
-              (or Mopria Print Service), tap <strong className="text-slate-100">Add printer → Add by IP/URL</strong>,
-              and paste:
+              Ensure <strong className="text-slate-100">Android Settings → Printing → Default Print Service</strong>{' '}
+              (or Mopria Print Service) is enabled on the same Wi-Fi to auto-discover{' '}
+              <span className="font-mono text-slate-200">DragonGroup - {printer.name}</span>, or tap{' '}
+              <strong className="text-slate-100">Add printer → Add by IP/URL</strong> and paste:
             </p>
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2">
               <code className="text-xs font-mono text-slate-200 break-all flex-1">

@@ -1,5 +1,6 @@
 import dgram from 'node:dgram';
 import type { PrinterTarget } from '../src/types.ts';
+import { getDeterministicPrinterUuid } from './ippGateway.ts';
 
 const MDNS_ADDR = '224.0.0.251';
 const MDNS_PORT = 5353;
@@ -403,6 +404,13 @@ export class MdnsServiceResponder {
 
         const ippInstance = `${baseLabel}._ipp._tcp.local`;
         const rpValue = printer.gateway.ippPath.replace(/^\/+/, '');
+        const printerUuid = getDeterministicPrinterUuid(printer.gateway.printerKey || printer.id);
+        const primaryIp = uniqueIps[0] || '192.168.1.250';
+        const supportsDuplex = Boolean(printer.capabilities?.duplex);
+        const supportsColor = printer.capabilities?.color !== false;
+        const urfCaps = supportsDuplex
+          ? 'W8,SRGB24,CP1,RS300-600,DM1'
+          : 'W8,SRGB24,CP1,RS300-600';
 
         const ippPtr: DnsRecord = {
           name: '_ipp._tcp.local',
@@ -434,12 +442,26 @@ export class MdnsServiceResponder {
             'txtvers=1',
             'qtotal=1',
             `rp=${rpValue}`,
-            `ty=${printer.name.slice(0, 80)}`,
+            `ty=${printer.name.slice(0, 64)}`,
+            `adminurl=http://${primaryIp}:${opts.port}/`,
+            'priority=10',
+            'kind=document,photo',
             'product=(DragonGroup LocalBridge)',
             `note=${(printer.hostMachineName || opts.hostName).slice(0, 64)}`,
-            'pdl=application/pdf,application/postscript,image/jpeg,image/png,image/urf,application/octet-stream',
-            `Color=${printer.capabilities?.color === false ? 'F' : 'T'}`,
-            `Duplex=${printer.capabilities?.duplex ? 'T' : 'F'}`,
+            `UUID=${printerUuid}`,
+            'pdl=image/urf,application/pdf,image/pwg-raster,image/jpeg,image/png,application/postscript,application/octet-stream',
+            `URF=${urfCaps}`,
+            'PaperMax=legal-A4',
+            'air=none',
+            `Color=${supportsColor ? 'T' : 'F'}`,
+            `Duplex=${supportsDuplex ? 'T' : 'F'}`,
+            'Scan=F',
+            'Fax=F',
+            'Bind=F',
+            'Punch=F',
+            'Collate=T',
+            'Copies=T',
+            'Staple=F',
           ]),
         };
 

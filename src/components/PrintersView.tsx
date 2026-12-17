@@ -37,6 +37,7 @@ interface PrintersViewProps {
   autoSharePrinters?: boolean;
   mdnsActive?: boolean;
   mdnsHostname?: string;
+  ippPort631Active?: boolean;
   osSpoolerAvailable: boolean;
   osSpoolerMessage: string;
   networkInterfaces: NetworkInterfaceInfo[];
@@ -74,6 +75,8 @@ interface PrintersViewProps {
   ) => Promise<void>;
   onOpenPrintModal: (printerId?: string) => void;
   onDownloadAgent: () => Promise<void>;
+  onDownloadWindowsAgentSetup?: (token?: string) => Promise<void>;
+  onDownloadAllWindowsPrinters?: (hostAuthority?: string) => Promise<void>;
   onGenerateAgentToken: () => Promise<string>;
 }
 
@@ -120,6 +123,7 @@ export function PrintersView({
   autoSharePrinters = true,
   mdnsActive = false,
   mdnsHostname,
+  ippPort631Active = false,
   osSpoolerAvailable,
   osSpoolerMessage,
   networkInterfaces,
@@ -133,6 +137,8 @@ export function PrintersView({
   onDownloadSetupScript,
   onOpenPrintModal,
   onDownloadAgent,
+  onDownloadWindowsAgentSetup,
+  onDownloadAllWindowsPrinters,
   onGenerateAgentToken,
 }: PrintersViewProps) {
   const [scanning, setScanning] = useState(false);
@@ -167,7 +173,17 @@ export function PrintersView({
 
   const primaryLanUrl =
     networkInterfaces[0]?.url ||
-    (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
+    (typeof window !== 'undefined' ? window.location.origin : 'http://192.168.1.250:3000');
+
+  let primaryHostAuthority: string | undefined;
+  try {
+    const parsedUrl = new URL(primaryLanUrl);
+    if (!/^(localhost|127\.0\.0\.1)$/i.test(parsedUrl.hostname)) {
+      primaryHostAuthority = parsedUrl.host;
+    }
+  } catch {
+    primaryHostAuthority = undefined;
+  }
 
   const agentCommand = agentToken
     ? `node localbridge-print-agent.mjs --server ${primaryLanUrl} --token ${agentToken}`
@@ -299,6 +315,20 @@ export function PrintersView({
                   ? 'mDNS / Bonjour Standby (UDP 5353)'
                   : 'Auto Network Discovery Paused'}
             </span>
+            {mdnsActive && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-400">
+                  AirPrint (iPad / iPhone) &amp; Android Ready
+                </span>
+              </>
+            )}
+            {ippPort631Active && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-blue-300 font-mono tabular-nums">IPP Port 631 Active</span>
+              </>
+            )}
             {isHostClient && onToggleAutoShare && (
               <>
                 <span aria-hidden="true">·</span>
@@ -590,10 +620,11 @@ export function PrintersView({
               </h3>
             </div>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              For printers connected via USB drivers or local folders you want to share from another
-              Windows, macOS, or Linux PC on your LAN, run this zero-dependency Node.js bridge on
-              that PC (add <code className="font-mono text-xs text-blue-300">--share &quot;Path&quot;</code>{' '}
-              or pick folders directly in <strong className="text-slate-100">Shared Files</strong>).
+              For printers connected via USB drivers or folders on another Windows, macOS, or Linux
+              PC, run the bridge below. On Windows, download the 1-click{' '}
+              <strong className="text-slate-100">Windows Auto-Start Setup (.bat)</strong> to install
+              Node.js without <code className="font-mono text-xs text-blue-300">winget</code> and
+              run silently at sign-in with automatic host reconnect.
             </p>
             <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
               <code className="text-xs font-mono text-slate-200 break-all flex-1">
@@ -611,6 +642,24 @@ export function PrintersView({
           </div>
 
           <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5 shrink-0">
+            {onDownloadWindowsAgentSetup && (
+              <button
+                type="button"
+                onClick={() =>
+                  void onDownloadWindowsAgentSetup(agentToken || undefined).catch((err) =>
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Could not download Windows auto-setup.'
+                    )
+                  )
+                }
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>Windows Auto-Start Setup (.bat)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void onDownloadAgent()}
@@ -636,10 +685,28 @@ export function PrintersView({
 
       {/* Registered & Discovered Printers */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-100">
             Available LAN Printers ({printers.length})
           </h3>
+          {printers.length > 0 && onDownloadAllWindowsPrinters && (
+            <button
+              type="button"
+              onClick={() =>
+                void onDownloadAllWindowsPrinters(primaryHostAuthority).catch((err) =>
+                  setError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Could not download Windows printers installer.'
+                  )
+                )
+              }
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-100 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 text-blue-400" />
+              <span>Install All on Windows (.bat)</span>
+            </button>
+          )}
         </div>
 
         {printers.length === 0 ? (

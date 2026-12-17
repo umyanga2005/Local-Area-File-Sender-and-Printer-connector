@@ -23,7 +23,10 @@ import type {
   WsClientMessage,
   WsServerMessage,
 } from './src/types.ts';
-import { generatePrintAgentScript } from './server/agentTemplate.ts';
+import {
+  generatePrintAgentScript,
+  generateWindowsAgentSetupScript,
+} from './server/agentTemplate.ts';
 import { MdnsServiceResponder } from './server/mdns.ts';
 import {
   buildStaticIpScript,
@@ -73,13 +76,16 @@ import {
   IPP_OP_VALIDATE_JOB,
   RawTcp9100Manager,
   buildIppResponse,
+  generateAllPrintersWindowsSetupScript,
   generatePrinterSetupScript,
+  getDeterministicPrinterUuid,
   getIppIntAttr,
   getIppStringAttr,
   getStablePrinterKey,
   ippBool,
   ippInt32,
   ippRange,
+  ippResolution,
   ippStr,
   parseIppRequest,
   writeSpoolPayloadFile,
@@ -129,6 +135,7 @@ const PORT = Number(process.env.PORT) || state.security.fixedPort || 3000;
 const EXPECTED_AGENT_PROTOCOL_VERSION = 2;
 let activeBindHost = '0.0.0.0';
 let activeBindWarning: string | undefined;
+let ippPort631Active = false;
 
 let cachedOsPrinters: PrinterTarget[] = [];
 let osSpoolerAvailable = false;
@@ -528,6 +535,7 @@ async function buildSnapshot(
     updateStatus: isHostClient ? getCurrentUpdateStatus(githubTokenProvider) : undefined,
     mdnsActive: mdns.active,
     mdnsHostname: mdns.hostname,
+    ippPort631Active,
   };
 }
 
@@ -1135,6 +1143,7 @@ async function startServer(): Promise<void> {
     const clear = Boolean(req.body?.clear);
     if (clear) {
       state.security.fixedLocalIp = undefined;
+      state.security.fixedIpMode = 'auto';
       state.security.fixedPort = undefined;
       state.security.strictBindFixedIp = false;
       saveState(state);
@@ -1150,12 +1159,14 @@ async function startServer(): Promise<void> {
     const rawIp = typeof req.body?.fixedLocalIp === 'string' ? req.body.fixedLocalIp.trim() : '';
     if (rawIp) {
       if (!net.isIPv4(rawIp) || rawIp === '0.0.0.0' || rawIp === '255.255.255.255') {
-        res.status(400).json({ error: 'Enter a valid local IPv4 address (e.g., 192.168.1.50).' });
+        res.status(400).json({ error: 'Enter a valid local IPv4 address (e.g., 192.168.1.250).' });
         return;
       }
       state.security.fixedLocalIp = rawIp;
+      state.security.fixedIpMode = 'pinned';
     } else {
       state.security.fixedLocalIp = undefined;
+      state.security.fixedIpMode = 'auto';
     }
 
     if (req.body?.fixedPort !== undefined && req.body?.fixedPort !== null && req.body?.fixedPort !== '') {
@@ -2450,6 +2461,52 @@ async function startServer(): Promise<void> {
     res.json({ printer: updated, printers });
   });
 
+  const resolveLanOriginForScripts = async (
+    req: express.Request
+  ): Promise<{ origin: string; hostIp: string }> => {
+    const interfaces = await getLanInterfaces(PORT, state.security.fixedLocalIp);
+    const reqHost = (req.headers.host || '').trim();
+    const requestedHost =
+      typeof req.query.host === 'string' ? req.query.host.trim() : '';
+    const pinnedIp = state.security.fixedLocalIp?.trim();
+
+    let selectedOrigin = '';
+    if (requestedHost && isValidLanHost(requestedHost.split(':')[0])) {
+      selectedOrigin = `http://${requestedHost}`;
+    } else if (pinnedIp && net.isIPv4(pinnedIp)) {
+      selectedOrigin = `http://${pinnedIp}:${PORT}`;
+    } else if (reqHost && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost)) {
+      selectedOrigin = `http://${reqHost}`;
+    } else if (interfaces[0]?.url) {
+      selectedOrigin = interfaces[0].url;
+    } else {
+      selectedOrigin = `http://${reqHost || `192.168.1.250:${PORT}`}`;
+    }
+
+    let hostIp = '';
+    try {
+      hostIp = new URL(selectedOrigin).hostname;
+    } catch {
+      hostIp = interfaces[0]?.address || pinnedIp || '192.168.1.250';
+    }
+    return { origin: selectedOrigin, hostIp };
+  };
+
+  app.get('/api/printers/windows-setup-all', requireAuth, async (req, res) => {
+    const { origin } = await resolveLanOriginForScripts(req);
+    const entries = buildAllPrinters()
+      .filter((p) => Boolean(p.gateway?.ippPath))
+      .map((p) => ({
+        printerName: p.name,
+        ippUrl: `${origin}${p.gateway!.ippPath}`,
+      }));
+
+    const { filename, content } = generateAllPrintersWindowsSetupScript(entries, origin);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(content);
+  });
+
   app.get('/api/printers/:id/setup-script', requireAuth, async (req, res) => {
     const osTarget = req.query.os;
     if (osTarget !== 'windows' && osTarget !== 'macos' && osTarget !== 'linux') {
@@ -2463,29 +2520,8 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const interfaces = await getLanInterfaces(PORT);
-    const reqHost = (req.headers.host || '').trim();
-    const requestedHost =
-      typeof req.query.host === 'string' ? req.query.host.trim() : '';
-
-    let selectedOrigin = '';
-    if (requestedHost && isValidLanHost(requestedHost.split(':')[0])) {
-      selectedOrigin = `http://${requestedHost}`;
-    } else if (reqHost && !reqHost.startsWith('localhost') && !reqHost.startsWith('127.0.0.1')) {
-      selectedOrigin = `http://${reqHost}`;
-    } else if (interfaces[0]?.url) {
-      selectedOrigin = interfaces[0].url;
-    } else {
-      selectedOrigin = `http://${reqHost || `localhost:${PORT}`}`;
-    }
-
-    const ippUrl = `${selectedOrigin}${printer.gateway.ippPath}`;
-    let hostIp = '';
-    try {
-      hostIp = new URL(selectedOrigin).hostname;
-    } catch {
-      hostIp = interfaces[0]?.address || 'localhost';
-    }
+    const { origin, hostIp } = await resolveLanOriginForScripts(req);
+    const ippUrl = `${origin}${printer.gateway.ippPath}`;
 
     const { filename, content } = generatePrinterSetupScript(osTarget, {
       printerName: printer.name,
@@ -2541,8 +2577,29 @@ async function startServer(): Promise<void> {
   const ippJobs = new Map<number, PendingIppJob>();
   let nextIppJobId = 100;
 
-  app.get('/ipp/printers/:token', (req, res) => {
-    const match = findPrinterByGatewayToken(req.params.token);
+  const resolveDefaultGatewayPrinter = (): {
+    printer: PrinterTarget;
+    printerKey: string;
+    token: string;
+  } | null => {
+    const all = buildAllPrinters().filter((p) => Boolean(p.gateway?.token));
+    const chosen =
+      all.find((p) => p.isDefault && p.status === 'ready') ||
+      all.find((p) => p.status === 'ready') ||
+      all[0];
+    if (!chosen || !chosen.gateway?.token) return null;
+    return {
+      printer: chosen,
+      printerKey: getStablePrinterKey(chosen),
+      token: chosen.gateway.token,
+    };
+  };
+
+  const handleIppGet = (
+    req: express.Request,
+    res: express.Response,
+    match: { printer: PrinterTarget; printerKey: string; token: string } | null
+  ) => {
     if (!match) {
       res.status(404).json({ error: 'Unknown or revoked printer gateway token.' });
       return;
@@ -2552,184 +2609,268 @@ async function startServer(): Promise<void> {
       printer: match.printer.name,
       sourceType: match.printer.sourceType,
       status: match.printer.status,
-      ippUriPath: `/ipp/printers/${req.params.token}`,
+      ippUriPath: `/ipp/printers/${match.token}`,
     });
-  });
+  };
 
-  app.post(
-    '/ipp/printers/:token',
-    express.raw({ type: '*/*', limit: '256mb' }),
-    async (req, res) => {
-      const match = findPrinterByGatewayToken(req.params.token);
-      if (!match) {
-        res.status(404).end();
-        return;
-      }
+  const handleIppPost = async (
+    req: express.Request,
+    res: express.Response,
+    match: { printer: PrinterTarget; printerKey: string; token: string } | null
+  ) => {
+    if (!match) {
+      res.status(404).end();
+      return;
+    }
 
-      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      let parsed;
-      try {
-        parsed = parseIppRequest(rawBody);
-      } catch (err) {
-        const failBuf = buildIppResponse(1, 1, 0x0400, 1, [
-          {
-            groupTag: 0x01,
-            attrs: [
-              { tag: 0x47, name: 'attributes-charset', values: [ippStr('utf-8')] },
-              { tag: 0x48, name: 'attributes-natural-language', values: [ippStr('en')] },
-              {
-                tag: 0x41,
-                name: 'status-message',
-                values: [ippStr(err instanceof Error ? err.message : 'client-error-bad-request')],
-              },
-            ],
-          },
-        ]);
-        res.status(200).setHeader('Content-Type', 'application/ipp').send(failBuf);
-        return;
-      }
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    let parsed;
+    try {
+      parsed = parseIppRequest(rawBody);
+    } catch (err) {
+      const failBuf = buildIppResponse(1, 1, 0x0400, 1, [
+        {
+          groupTag: 0x01,
+          attrs: [
+            { tag: 0x47, name: 'attributes-charset', values: [ippStr('utf-8')] },
+            { tag: 0x48, name: 'attributes-natural-language', values: [ippStr('en')] },
+            {
+              tag: 0x41,
+              name: 'status-message',
+              values: [ippStr(err instanceof Error ? err.message : 'client-error-bad-request')],
+            },
+          ],
+        },
+      ]);
+      res.status(200).setHeader('Content-Type', 'application/ipp').send(failBuf);
+      return;
+    }
 
-      const hostHeader = req.headers.host || `localhost:${PORT}`;
-      const printerUri = `ipp://${hostHeader}/ipp/printers/${req.params.token}`;
-      const baseOpAttrs: IppOutputAttr[] = [
-        { tag: 0x47, name: 'attributes-charset', values: [ippStr('utf-8')] },
-        { tag: 0x48, name: 'attributes-natural-language', values: [ippStr('en')] },
+    const hostHeader = req.headers.host || `${state.security.fixedLocalIp || 'localhost'}:${PORT}`;
+    const printerUri = `ipp://${hostHeader}/ipp/printers/${match.token}`;
+    const printerUuid = getDeterministicPrinterUuid(match.printerKey);
+    const urfCapabilities = [
+      ippStr('W8'),
+      ippStr('SRGB24'),
+      ippStr('CP1'),
+      ippStr('RS300'),
+      ippStr('RS600'),
+      ...(match.printer.capabilities.duplex ? [ippStr('DM1')] : []),
+    ];
+    const baseOpAttrs: IppOutputAttr[] = [
+      { tag: 0x47, name: 'attributes-charset', values: [ippStr('utf-8')] },
+      { tag: 0x48, name: 'attributes-natural-language', values: [ippStr('en')] },
+    ];
+
+    if (parsed.operationId === IPP_OP_GET_PRINTER_ATTRIBUTES) {
+      const printerState =
+        match.printer.status === 'offline' ? 5 : match.printer.status === 'busy' ? 4 : 3;
+      const printerAttrs: IppOutputAttr[] = [
+        { tag: 0x45, name: 'printer-uri-supported', values: [ippStr(printerUri)] },
+        { tag: 0x45, name: 'printer-uuid', values: [ippStr(`urn:uuid:${printerUuid}`)] },
+        { tag: 0x45, name: 'printer-more-info', values: [ippStr(`http://${hostHeader}/`)] },
+        { tag: 0x44, name: 'uri-security-supported', values: [ippStr('none')] },
+        { tag: 0x44, name: 'uri-authentication-supported', values: [ippStr('none')] },
+        { tag: 0x42, name: 'printer-name', values: [ippStr(match.printer.name)] },
+        {
+          tag: 0x41,
+          name: 'printer-info',
+          values: [ippStr(`DragonGroup LocalBridge · ${match.printer.name}`)],
+        },
+        {
+          tag: 0x41,
+          name: 'printer-location',
+          values: [ippStr(match.printer.hostMachineName || HOST_HOSTNAME)],
+        },
+        {
+          tag: 0x41,
+          name: 'printer-make-and-model',
+          values: [ippStr('DragonGroup LocalBridge AirPrint Universal IPP')],
+        },
+        { tag: 0x23, name: 'printer-state', values: [ippInt32(printerState)] },
+        {
+          tag: 0x44,
+          name: 'printer-state-reasons',
+          values: [ippStr(match.printer.status === 'offline' ? 'offline-report' : 'none')],
+        },
+        {
+          tag: 0x22,
+          name: 'printer-is-accepting-jobs',
+          values: [ippBool(true)],
+        },
+        {
+          tag: 0x21,
+          name: 'queued-job-count',
+          values: [
+            ippInt32(
+              state.printJobs.filter(
+                (j) =>
+                  j.printerId === match.printer.id &&
+                  (j.status === 'queued' || j.status === 'spooling')
+              ).length
+            ),
+          ],
+        },
+        {
+          tag: 0x44,
+          name: 'ipp-versions-supported',
+          values: [ippStr('1.1'), ippStr('2.0')],
+        },
+        {
+          tag: 0x44,
+          name: 'ipp-features-supported',
+          values: [ippStr('airprint-1.7'), ippStr('ipp-everywhere')],
+        },
+        {
+          tag: 0x23,
+          name: 'operations-supported',
+          values: [
+            ippInt32(IPP_OP_PRINT_JOB),
+            ippInt32(IPP_OP_VALIDATE_JOB),
+            ippInt32(IPP_OP_CREATE_JOB),
+            ippInt32(IPP_OP_SEND_DOCUMENT),
+            ippInt32(IPP_OP_CANCEL_JOB),
+            ippInt32(IPP_OP_GET_JOB_ATTRIBUTES),
+            ippInt32(IPP_OP_GET_JOBS),
+            ippInt32(IPP_OP_GET_PRINTER_ATTRIBUTES),
+          ],
+        },
+        { tag: 0x47, name: 'charset-configured', values: [ippStr('utf-8')] },
+        { tag: 0x47, name: 'charset-supported', values: [ippStr('utf-8')] },
+        { tag: 0x48, name: 'natural-language-configured', values: [ippStr('en')] },
+        {
+          tag: 0x48,
+          name: 'generated-natural-language-supported',
+          values: [ippStr('en')],
+        },
+        {
+          tag: 0x49,
+          name: 'document-format-default',
+          values: [ippStr('application/pdf')],
+        },
+        {
+          tag: 0x49,
+          name: 'document-format-supported',
+          values: [
+            ippStr('image/urf'),
+            ippStr('application/pdf'),
+            ippStr('image/pwg-raster'),
+            ippStr('application/postscript'),
+            ippStr('image/jpeg'),
+            ippStr('image/png'),
+            ippStr('text/plain'),
+            ippStr('application/octet-stream'),
+          ],
+        },
+        { tag: 0x44, name: 'urf-supported', values: urfCapabilities },
+        {
+          tag: 0x32,
+          name: 'pwg-raster-document-resolution-supported',
+          values: [ippResolution(300, 300), ippResolution(600, 600)],
+        },
+        {
+          tag: 0x44,
+          name: 'pwg-raster-document-sheet-back',
+          values: [ippStr('normal')],
+        },
+        {
+          tag: 0x44,
+          name: 'pwg-raster-document-type-supported',
+          values: [ippStr('srgb_8'), ippStr('sgray_8')],
+        },
+        { tag: 0x44, name: 'media-default', values: [ippStr('iso_a4_210x297mm')] },
+        {
+          tag: 0x44,
+          name: 'media-supported',
+          values: [
+            ippStr('na_letter_8.5x11in'),
+            ippStr('iso_a4_210x297mm'),
+            ippStr('na_legal_8.5x14in'),
+            ippStr('iso_a5_148x210mm'),
+            ippStr('na_index-4x6_4x6in'),
+          ],
+        },
+        {
+          tag: 0x44,
+          name: 'media-ready',
+          values: [ippStr('na_letter_8.5x11in'), ippStr('iso_a4_210x297mm')],
+        },
+        {
+          tag: 0x32,
+          name: 'printer-resolution-default',
+          values: [ippResolution(300, 300)],
+        },
+        {
+          tag: 0x32,
+          name: 'printer-resolution-supported',
+          values: [ippResolution(300, 300), ippResolution(600, 600)],
+        },
+        { tag: 0x44, name: 'pdl-override-supported', values: [ippStr('attempted')] },
+        { tag: 0x22, name: 'color-supported', values: [ippBool(match.printer.capabilities.color)] },
+        {
+          tag: 0x44,
+          name: 'print-color-mode-default',
+          values: [ippStr(match.printer.capabilities.color ? 'color' : 'monochrome')],
+        },
+        {
+          tag: 0x44,
+          name: 'print-color-mode-supported',
+          values: match.printer.capabilities.color
+            ? [ippStr('color'), ippStr('monochrome')]
+            : [ippStr('monochrome')],
+        },
+        { tag: 0x21, name: 'copies-default', values: [ippInt32(1)] },
+        { tag: 0x33, name: 'copies-supported', values: [ippRange(1, 99)] },
+        { tag: 0x22, name: 'multiple-document-jobs-supported', values: [ippBool(false)] },
+        {
+          tag: 0x44,
+          name: 'job-creation-attributes-supported',
+          values: [
+            ippStr('copies'),
+            ippStr('orientation-requested'),
+            ippStr('sides'),
+            ippStr('print-color-mode'),
+            ippStr('document-format'),
+            ippStr('media'),
+          ],
+        },
+        { tag: 0x44, name: 'sides-default', values: [ippStr('one-sided')] },
+        {
+          tag: 0x44,
+          name: 'sides-supported',
+          values: [
+            ippStr('one-sided'),
+            ippStr('two-sided-long-edge'),
+            ippStr('two-sided-short-edge'),
+          ],
+        },
+        { tag: 0x23, name: 'orientation-requested-default', values: [ippInt32(3)] },
+        {
+          tag: 0x23,
+          name: 'orientation-requested-supported',
+          values: [ippInt32(3), ippInt32(4)],
+        },
+        {
+          tag: 0x44,
+          name: 'compression-supported',
+          values: [ippStr('none'), ippStr('gzip')],
+        },
+        { tag: 0x21, name: 'printer-up-time', values: [ippInt32(Math.floor(process.uptime()))] },
       ];
 
-      if (parsed.operationId === IPP_OP_GET_PRINTER_ATTRIBUTES) {
-        const printerState =
-          match.printer.status === 'offline' ? 5 : match.printer.status === 'busy' ? 4 : 3;
-        const printerAttrs: IppOutputAttr[] = [
-          { tag: 0x45, name: 'printer-uri-supported', values: [ippStr(printerUri)] },
-          { tag: 0x44, name: 'uri-security-supported', values: [ippStr('none')] },
-          { tag: 0x44, name: 'uri-authentication-supported', values: [ippStr('none')] },
-          { tag: 0x42, name: 'printer-name', values: [ippStr(match.printer.name)] },
-          {
-            tag: 0x41,
-            name: 'printer-info',
-            values: [ippStr(`DragonGroup LocalBridge · ${match.printer.name}`)],
-          },
-          {
-            tag: 0x41,
-            name: 'printer-location',
-            values: [ippStr(match.printer.hostMachineName || HOST_HOSTNAME)],
-          },
-          {
-            tag: 0x41,
-            name: 'printer-make-and-model',
-            values: [ippStr('DragonGroup LocalBridge Universal IPP')],
-          },
-          { tag: 0x23, name: 'printer-state', values: [ippInt32(printerState)] },
-          {
-            tag: 0x44,
-            name: 'printer-state-reasons',
-            values: [ippStr(match.printer.status === 'offline' ? 'offline-report' : 'none')],
-          },
-          {
-            tag: 0x22,
-            name: 'printer-is-accepting-jobs',
-            values: [ippBool(true)],
-          },
-          {
-            tag: 0x21,
-            name: 'queued-job-count',
-            values: [
-              ippInt32(
-                state.printJobs.filter(
-                  (j) =>
-                    j.printerId === match.printer.id &&
-                    (j.status === 'queued' || j.status === 'spooling')
-                ).length
-              ),
-            ],
-          },
-          {
-            tag: 0x44,
-            name: 'ipp-versions-supported',
-            values: [ippStr('1.1'), ippStr('2.0')],
-          },
-          {
-            tag: 0x23,
-            name: 'operations-supported',
-            values: [
-              ippInt32(IPP_OP_PRINT_JOB),
-              ippInt32(IPP_OP_VALIDATE_JOB),
-              ippInt32(IPP_OP_CREATE_JOB),
-              ippInt32(IPP_OP_SEND_DOCUMENT),
-              ippInt32(IPP_OP_CANCEL_JOB),
-              ippInt32(IPP_OP_GET_JOB_ATTRIBUTES),
-              ippInt32(IPP_OP_GET_JOBS),
-              ippInt32(IPP_OP_GET_PRINTER_ATTRIBUTES),
-            ],
-          },
-          { tag: 0x47, name: 'charset-configured', values: [ippStr('utf-8')] },
-          { tag: 0x47, name: 'charset-supported', values: [ippStr('utf-8')] },
-          { tag: 0x48, name: 'natural-language-configured', values: [ippStr('en')] },
-          {
-            tag: 0x48,
-            name: 'generated-natural-language-supported',
-            values: [ippStr('en')],
-          },
-          {
-            tag: 0x49,
-            name: 'document-format-default',
-            values: [ippStr('application/pdf')],
-          },
-          {
-            tag: 0x49,
-            name: 'document-format-supported',
-            values: [
-              ippStr('application/pdf'),
-              ippStr('application/postscript'),
-              ippStr('image/jpeg'),
-              ippStr('image/png'),
-              ippStr('image/urf'),
-              ippStr('image/pwg-raster'),
-              ippStr('text/plain'),
-              ippStr('application/octet-stream'),
-            ],
-          },
-          { tag: 0x44, name: 'pdl-override-supported', values: [ippStr('attempted')] },
-          { tag: 0x22, name: 'color-supported', values: [ippBool(match.printer.capabilities.color)] },
-          { tag: 0x21, name: 'copies-default', values: [ippInt32(1)] },
-          { tag: 0x33, name: 'copies-supported', values: [ippRange(1, 99)] },
-          { tag: 0x44, name: 'sides-default', values: [ippStr('one-sided')] },
-          {
-            tag: 0x44,
-            name: 'sides-supported',
-            values: [
-              ippStr('one-sided'),
-              ippStr('two-sided-long-edge'),
-              ippStr('two-sided-short-edge'),
-            ],
-          },
-          { tag: 0x23, name: 'orientation-requested-default', values: [ippInt32(3)] },
-          {
-            tag: 0x23,
-            name: 'orientation-requested-supported',
-            values: [ippInt32(3), ippInt32(4)],
-          },
-          {
-            tag: 0x44,
-            name: 'compression-supported',
-            values: [ippStr('none'), ippStr('gzip')],
-          },
-          { tag: 0x21, name: 'printer-up-time', values: [ippInt32(Math.floor(process.uptime()))] },
-        ];
-
-        const resp = buildIppResponse(
-          parsed.versionMajor,
-          parsed.versionMinor,
-          0x0000,
-          parsed.requestId,
-          [
-            { groupTag: 0x01, attrs: baseOpAttrs },
-            { groupTag: 0x04, attrs: printerAttrs },
-          ]
-        );
-        res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
-        return;
-      }
+      const resp = buildIppResponse(
+        parsed.versionMajor,
+        parsed.versionMinor,
+        0x0000,
+        parsed.requestId,
+        [
+          { groupTag: 0x01, attrs: baseOpAttrs },
+          { groupTag: 0x04, attrs: printerAttrs },
+        ]
+      );
+      res.status(200).setHeader('Content-Type', 'application/ipp').send(resp);
+      return;
+    }
 
       if (parsed.operationId === IPP_OP_VALIDATE_JOB) {
         const resp = buildIppResponse(
@@ -2978,6 +3119,39 @@ async function startServer(): Promise<void> {
         [{ groupTag: 0x01, attrs: baseOpAttrs }]
       );
       res.status(200).setHeader('Content-Type', 'application/ipp').send(unsupported);
+  };
+
+  app.get('/ipp/printers/:token', (req, res) => {
+    const match = findPrinterByGatewayToken(req.params.token);
+    handleIppGet(
+      req,
+      res,
+      match ? { ...match, token: req.params.token } : null
+    );
+  });
+
+  app.post(
+    '/ipp/printers/:token',
+    express.raw({ type: '*/*', limit: '256mb' }),
+    async (req, res) => {
+      const match = findPrinterByGatewayToken(req.params.token);
+      await handleIppPost(
+        req,
+        res,
+        match ? { ...match, token: req.params.token } : null
+      );
+    }
+  );
+
+  app.get('/ipp/print', (req, res) => {
+    handleIppGet(req, res, resolveDefaultGatewayPrinter());
+  });
+
+  app.post(
+    '/ipp/print',
+    express.raw({ type: '*/*', limit: '256mb' }),
+    async (req, res) => {
+      await handleIppPost(req, res, resolveDefaultGatewayPrinter());
     }
   );
 
@@ -3106,17 +3280,28 @@ async function startServer(): Promise<void> {
     res.status(201).json({ job });
   });
 
-  // Remote Workstation Print Bridge script download & pairing token
-  app.get('/api/agent/script', requireAuth, (req, res) => {
+  const resolveAgentServerUrl = (req: express.Request): string => {
     const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
     const pinnedIp = state.security.fixedLocalIp?.trim();
     const fallbackLan = getLanInterfaceCandidatesSync(pinnedIp)[0]?.address;
     const reqHost = req.headers.host || `localhost:${PORT}`;
-    const resolvedServerUrl = pinnedIp && net.isIPv4(pinnedIp)
-      ? `${protocol}://${pinnedIp}:${PORT}`
-      : /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost) && fallbackLan
-        ? `${protocol}://${fallbackLan}:${PORT}`
-        : `${protocol}://${reqHost}`;
+    if (pinnedIp && net.isIPv4(pinnedIp)) {
+      return `${protocol}://${pinnedIp}:${PORT}`;
+    }
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost)) {
+      return `${protocol}://${fallbackLan || '192.168.1.250'}:${PORT}`;
+    }
+    return `${protocol}://${reqHost}`;
+  };
+
+  // Remote Workstation Print Bridge script download, Windows background setup & pairing token
+  app.get('/api/agent/script', (req, res) => {
+    const bearer = getBearerToken(req);
+    if (!isRequestAuthenticated(req) && !verifyAgentAuth(bearer, state.security)) {
+      res.status(401).json({ error: 'Authentication or pairing token required.' });
+      return;
+    }
+    const resolvedServerUrl = resolveAgentServerUrl(req);
     const script = generatePrintAgentScript(resolvedServerUrl);
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
     res.setHeader(
@@ -3124,6 +3309,24 @@ async function startServer(): Promise<void> {
       'attachment; filename="localbridge-print-agent.mjs"'
     );
     res.send(script);
+  });
+
+  app.get('/api/agent/windows-setup', requireAuth, (req, res) => {
+    const resolvedServerUrl = resolveAgentServerUrl(req);
+    const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const pairingToken = rawToken.replace(/[^a-zA-Z0-9._-]/g, '');
+    const rawShare = typeof req.query.share === 'string' ? [req.query.share] : [];
+    const content = generateWindowsAgentSetupScript({
+      serverUrl: resolvedServerUrl,
+      pairingToken: pairingToken || undefined,
+      extraShares: rawShare,
+    });
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="localbridge-agent-setup-windows.bat"'
+    );
+    res.send(content);
   });
 
   app.post('/api/agent/token', requireAuth, (_req, res) => {
@@ -3357,6 +3560,7 @@ async function startServer(): Promise<void> {
 
   let httpServer: http.Server | null = null;
   let loopbackHttpServer: http.Server | null = null;
+  let ipp631HttpServer: http.Server | null = null;
   let wss: WebSocketServer | null = null;
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   let printerScanInterval: ReturnType<typeof setInterval> | null = null;
@@ -3963,7 +4167,36 @@ async function startServer(): Promise<void> {
       }
       loopbackHttpServer = null;
     }
+    if (ipp631HttpServer) {
+      try {
+        ipp631HttpServer.close();
+      } catch {
+        // ignore
+      }
+      ipp631HttpServer = null;
+      ippPort631Active = false;
+    }
   });
+
+  const startOptionalIpp631Listener = (bindAddress: string) => {
+    if (PORT === 631 || ipp631HttpServer) return;
+    try {
+      const mirror = http.createServer(app);
+      mirror.requestTimeout = 0;
+      mirror.headersTimeout = 120_000;
+      mirror.on('error', () => {
+        ippPort631Active = false;
+        if (ipp631HttpServer === mirror) ipp631HttpServer = null;
+      });
+      mirror.listen(631, bindAddress, () => {
+        ippPort631Active = true;
+        console.log(`Optional AirPrint/IPP listener active on http://${bindAddress}:631`);
+      });
+      ipp631HttpServer = mirror;
+    } catch {
+      ippPort631Active = false;
+    }
+  };
 
   const pinnedBindIp =
     state.security.strictBindFixedIp && state.security.fixedLocalIp
@@ -3979,6 +4212,7 @@ async function startServer(): Promise<void> {
     httpServer!.listen(PORT, '0.0.0.0', () => {
       console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
       if (warning) console.warn('[Fixed IP Bind]', warning);
+      startOptionalIpp631Listener('0.0.0.0');
     });
   };
 
@@ -4004,6 +4238,7 @@ async function startServer(): Promise<void> {
         console.warn('Loopback companion listener warning:', err.message);
       });
       loopbackHttpServer.listen(PORT, '127.0.0.1');
+      startOptionalIpp631Listener(pinnedBindIp);
     });
   } else {
     const warn =

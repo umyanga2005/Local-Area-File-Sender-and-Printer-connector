@@ -154,7 +154,7 @@ export function LanAccessView({
 
     const trimmedIp = fixedIpInput.trim();
     if (trimmedIp && !IPV4_REGEX.test(trimmedIp)) {
-      setFixedIpError('Enter a valid IPv4 address (for example 192.168.1.50).');
+      setFixedIpError('Enter a valid IPv4 address (for example 192.168.1.250).');
       return;
     }
     const parsedPort = Number(fixedPortInput);
@@ -408,35 +408,47 @@ export function LanAccessView({
         )}
 
         <form onSubmit={handleSaveFixedIp} className="space-y-4">
-          {networkInterfaces.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-slate-300">
-                Detected Host LAN Adapters (click to fill)
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {networkInterfaces.map((iface) => {
-                  const selected = fixedIpInput.trim() === iface.address;
-                  return (
-                    <button
-                      key={`pick-${iface.name}-${iface.address}`}
-                      type="button"
-                      onClick={() => {
-                        setFixedIpInput(iface.address);
-                        setFixedIpError(null);
-                      }}
-                      className={`min-h-[38px] px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border transition-colors whitespace-nowrap ${
-                        selected
-                          ? 'bg-[#11203D] border-blue-500 text-blue-200'
-                          : 'bg-[#081020] border-[#1E3054] text-slate-300 hover:bg-[#11203D] hover:text-slate-100'
-                      }`}
-                    >
-                      {iface.name} · {iface.address}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-slate-300">
+              Quick Presets &amp; Detected Host Adapters (click to fill)
             </div>
-          )}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setFixedIpInput('192.168.1.250');
+                  setFixedIpError(null);
+                }}
+                className={`min-h-[38px] px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border transition-colors whitespace-nowrap ${
+                  fixedIpInput.trim() === '192.168.1.250'
+                    ? 'bg-[#11203D] border-blue-500 text-blue-200'
+                    : 'bg-[#081020] border-[#1E3054] text-slate-200 hover:bg-[#11203D] hover:text-slate-100'
+                }`}
+              >
+                Preset · 192.168.1.250
+              </button>
+              {networkInterfaces.map((iface) => {
+                const selected = fixedIpInput.trim() === iface.address;
+                return (
+                  <button
+                    key={`pick-${iface.name}-${iface.address}`}
+                    type="button"
+                    onClick={() => {
+                      setFixedIpInput(iface.address);
+                      setFixedIpError(null);
+                    }}
+                    className={`min-h-[38px] px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border transition-colors whitespace-nowrap ${
+                      selected
+                        ? 'bg-[#11203D] border-blue-500 text-blue-200'
+                        : 'bg-[#081020] border-[#1E3054] text-slate-300 hover:bg-[#11203D] hover:text-slate-100'
+                    }`}
+                  >
+                    {iface.name} · {iface.address}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
@@ -452,7 +464,7 @@ export function LanAccessView({
                 inputMode="decimal"
                 value={fixedIpInput}
                 onChange={(e) => setFixedIpInput(e.target.value)}
-                placeholder="e.g., 192.168.1.50"
+                placeholder="e.g., 192.168.1.250"
                 className="w-full min-h-[42px] px-3.5 py-2 text-sm font-mono tabular-nums bg-[#081020] border border-[#1E3054] rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>

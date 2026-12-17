@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import zlib from 'node:zlib';
 import type { PrinterTarget } from '../src/types.ts';
+import { convertRasterToPdfIfNeeded } from './rasterToPdf.ts';
 import { resolveSpoolPath } from './storage.ts';
 
 export const IPP_OP_PRINT_JOB = 0x0002;
@@ -37,6 +38,14 @@ export function getStablePrinterKey(printer: PrinterTarget): string {
     return `agent-driver:${printer.hostMachineName}:${printer.osDriverName || printer.name}`;
   }
   return printer.id;
+}
+
+export function getDeterministicPrinterUuid(seed: string): string {
+  const hash = crypto.createHash('sha1').update(`localbridge-ipp:${seed}`).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function parseIppRequest(buf: Buffer): ParsedIppRequest {
@@ -160,6 +169,14 @@ export function ippRange(minVal: number, maxVal: number): Buffer {
   const b = Buffer.alloc(8);
   b.writeInt32BE(minVal, 0);
   b.writeInt32BE(maxVal, 4);
+  return b;
+}
+
+export function ippResolution(dpiX: number, dpiY: number): Buffer {
+  const b = Buffer.alloc(9);
+  b.writeInt32BE(dpiX, 0);
+  b.writeInt32BE(dpiY, 4);
+  b.writeUInt8(3, 8); // dots per inch
   return b;
 }
 
@@ -289,15 +306,20 @@ export async function writeSpoolPayloadFile(
   mimeType: string;
 }> {
   const detected = detectSpoolExtension(rawBytes, declaredMime, fileNameHint);
-  const spoolName = `${crypto.randomUUID()}.${detected.ext}`;
+  const converted = convertRasterToPdfIfNeeded(detected.bytes, detected.ext);
+  const finalBytes = converted ? converted.bytes : detected.bytes;
+  const finalExt = converted ? converted.ext : detected.ext;
+  const finalMime = converted ? converted.mimeType : detected.mimeType;
+
+  const spoolName = `${crypto.randomUUID()}.${finalExt}`;
   const filePath = resolveSpoolPath(spoolName);
-  await fs.promises.writeFile(filePath, detected.bytes);
+  await fs.promises.writeFile(filePath, finalBytes);
   return {
     spoolName,
     filePath,
-    sizeBytes: detected.bytes.length,
-    ext: detected.ext,
-    mimeType: detected.mimeType,
+    sizeBytes: finalBytes.length,
+    ext: finalExt,
+    mimeType: finalMime,
   };
 }
 
@@ -444,6 +466,78 @@ export function generatePrinterSetupScript(
   return {
     filename: `${cupsQueueId}-linux.sh`,
     content,
+  };
+}
+
+export function generateAllPrintersWindowsSetupScript(
+  entries: Array<{ printerName: string; ippUrl: string }>,
+  hostOrigin: string
+): { filename: string; content: string } {
+  const lines: string[] = [
+    '@echo off',
+    'setlocal enabledelayedexpansion',
+    'title DragonGroup LocalBridge - Install All Shared LAN Printers',
+    'echo ============================================================',
+    'echo   DragonGroup LocalBridge LAN - Windows Shared Printer Setup',
+    `echo   Host Hub: ${hostOrigin}`,
+    'echo ============================================================',
+    'echo.',
+  ];
+
+  if (entries.length === 0) {
+    lines.push(
+      'echo No shared printers are currently published on the host.',
+      'echo Start the host app or client Print Bridge PC first, then re-download this script.',
+      'pause',
+      'exit /b 1'
+    );
+  } else {
+    const psItems = entries
+      .map((item) => {
+        const cleanName =
+          'DragonGroup - ' +
+          item.printerName
+            .replace(/[^a-zA-Z0-9 _.-]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 48);
+        const cleanUrl = item.ippUrl.replace(/['"`$&;|<>]/g, '');
+        return `@{ Name = '${cleanName.replace(/'/g, "''")}'; Url = '${cleanUrl}' }`;
+      })
+      .join(', ');
+
+    lines.push(
+      `echo Installing ${entries.length} shared LAN printer(s) via Microsoft IPP Class Driver...`,
+      'echo.',
+      'powershell -NoProfile -ExecutionPolicy Bypass -Command ^',
+      `  "$items = @(${psItems}); ` +
+        `$driver = (Get-PrinterDriver -Name 'Microsoft IPP Class Driver' -ErrorAction SilentlyContinue).Name; ` +
+        `if (-not $driver) { $driver = (Get-PrinterDriver -Name 'Microsoft Print To PDF' -ErrorAction SilentlyContinue).Name }; ` +
+        `if (-not $driver) { $driver = 'Generic / Text Only' }; ` +
+        `$ok = 0; $fail = 0; ` +
+        `foreach ($item in $items) { ` +
+        `  try { ` +
+        `    if (-not (Get-PrinterPort -Name $item.Url -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $item.Url -ErrorAction Stop }; ` +
+        `    if (-not (Get-Printer -Name $item.Name -ErrorAction SilentlyContinue)) { Add-Printer -Name $item.Name -DriverName $driver -PortName $item.Url -ErrorAction Stop }; ` +
+        `    Write-Host ('[OK] ' + $item.Name + ' -> ' + $item.Url) -ForegroundColor Green; ` +
+        `    $ok++; ` +
+        `  } catch { ` +
+        `    Write-Host ('[WARN] Could not auto-add ' + $item.Name + ': ' + $_.Exception.Message) -ForegroundColor Yellow; ` +
+        `    $fail++; ` +
+        `  } ` +
+        `}; ` +
+        `Write-Host ('Finished: ' + $ok + ' added, ' + $fail + ' failed.'); ` +
+        `if ($fail -gt 0) { Write-Host 'Opening Windows Add Printer wizard for manual fallback...'; Start-Process 'rundll32.exe' -ArgumentList 'printui.dll,PrintUIEntry /il' }"`,
+      'echo.',
+      'echo You can now print from Word, Excel, Adobe Acrobat, Chrome, and Edge (Ctrl+P).',
+      'pause',
+      ''
+    );
+  }
+
+  return {
+    filename: 'DragonGroup-All-Shared-Printers-windows.bat',
+    content: lines.join('\r\n'),
   };
 }
 

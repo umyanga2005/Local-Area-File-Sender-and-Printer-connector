@@ -738,19 +738,44 @@ function createWsFrame(opcode, data) {
 }
 
 function connectAgent() {
-  const baseUrl = new URL(config.server);
-  const isTls = baseUrl.protocol === 'https:';
-  const port = Number(baseUrl.port) || (isTls ? 443 : 80);
-  const wsKey = crypto.randomBytes(16).toString('base64');
-  const socket = isTls
-    ? tls.connect({ host: baseUrl.hostname, port, servername: baseUrl.hostname })
-    : net.createConnection({ host: baseUrl.hostname, port });
-
-  let handshakeDone = false;
-  let rxBuffer = Buffer.alloc(0);
+  let reconnectScheduled = false;
   let printerTimer = null;
   let pingTimer = null;
-  let reconnectScheduled = false;
+  const cleanupAndRetry = () => {
+    if (printerTimer) {
+      clearInterval(printerTimer);
+      printerTimer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    if (reconnectScheduled) return;
+    reconnectScheduled = true;
+    console.log('Host unavailable or disconnected. Reconnecting in 3s...');
+    setTimeout(connectAgent, 3000);
+  };
+
+  let baseUrl;
+  let isTls = false;
+  let port = 80;
+  let socket;
+  try {
+    baseUrl = new URL(config.server);
+    isTls = baseUrl.protocol === 'https:';
+    port = Number(baseUrl.port) || (isTls ? 443 : 80);
+    socket = isTls
+      ? tls.connect({ host: baseUrl.hostname, port, servername: baseUrl.hostname })
+      : net.createConnection({ host: baseUrl.hostname, port });
+  } catch (err) {
+    console.error('Connection setup error:', err?.message || err);
+    cleanupAndRetry();
+    return;
+  }
+
+  const wsKey = crypto.randomBytes(16).toString('base64');
+  let handshakeDone = false;
+  let rxBuffer = Buffer.alloc(0);
   let lastPrinterSignature = '';
   let lastShareSignature = '';
 
@@ -1032,21 +1057,6 @@ function connectAgent() {
     }
   });
 
-  const cleanupAndRetry = () => {
-    if (printerTimer) {
-      clearInterval(printerTimer);
-      printerTimer = null;
-    }
-    if (pingTimer) {
-      clearInterval(pingTimer);
-      pingTimer = null;
-    }
-    if (reconnectScheduled) return;
-    reconnectScheduled = true;
-    console.log('Disconnected. Reconnecting in 3s...');
-    setTimeout(connectAgent, 3000);
-  };
-
   socket.on('close', cleanupAndRetry);
   socket.on('error', (err) => {
     console.error('Socket error:', err.message);
@@ -1061,3 +1071,168 @@ console.log('Starting LocalBridge LAN Print & Folder Agent for', config.name, '-
 connectAgent();
 `;
 }
+
+export function generateWindowsAgentSetupScript(opts: {
+  serverUrl: string;
+  pairingToken?: string;
+  extraShares?: string[];
+}): string {
+  const cleanServerUrl = (opts.serverUrl || 'http://192.168.1.250:3000')
+    .replace(/["'`$&;|<>%\r\n]/g, '')
+    .trim();
+  const cleanToken = (opts.pairingToken || '')
+    .replace(/[^a-zA-Z0-9._-]/g, '')
+    .trim();
+  const extraShareFlags = (opts.extraShares || [])
+    .map((s) => s.replace(/["%&\r\n]/g, '').trim())
+    .filter(Boolean)
+    .map((s) => `--share "${s}"`)
+    .join(' ');
+
+  const tokenArg = cleanToken ? ` --token ${cleanToken}` : '';
+  const shareArg = extraShareFlags ? ` ${extraShareFlags}` : '';
+  const curlAuthArg = cleanToken ? `-H "Authorization: Bearer ${cleanToken}" ` : '';
+  const psAuthHeader = cleanToken
+    ? `$headers = @{ Authorization = 'Bearer ${cleanToken}' }; `
+    : '$headers = @{}; ';
+
+  const lines: string[] = [
+    '@echo off',
+    'setlocal enabledelayedexpansion',
+    'title DragonGroup LocalBridge - Windows Print Agent Auto-Setup',
+    'color 0A',
+    '',
+    'echo ============================================================',
+    'echo   DRAGONGROUP LOCALBRIDGE - WINDOWS PRINT AGENT SETUP',
+    `echo   Host Server: ${cleanServerUrl}`,
+    'echo ============================================================',
+    'echo.',
+    '',
+    'set "AGENT_DIR=%LOCALAPPDATA%\\DragonGroup\\LocalBridgeAgent"',
+    'if not exist "%AGENT_DIR%" mkdir "%AGENT_DIR%" >nul 2>&1',
+    `set "HOST_URL=${cleanServerUrl}"`,
+    '',
+    'echo [1/6] Checking Node.js installation...',
+    'set "NODE_EXE="',
+    'for /f "delims=" %%N in (\'where node 2^>nul\') do if not defined NODE_EXE set "NODE_EXE=%%N"',
+    'if not defined NODE_EXE if exist "%ProgramFiles%\\nodejs\\node.exe" set "NODE_EXE=%ProgramFiles%\\nodejs\\node.exe"',
+    'if not defined NODE_EXE if exist "%ProgramFiles(x86)%\\nodejs\\node.exe" set "NODE_EXE=%ProgramFiles(x86)%\\nodejs\\node.exe"',
+    'if not defined NODE_EXE if exist "%LOCALAPPDATA%\\Programs\\nodejs\\node.exe" set "NODE_EXE=%LOCALAPPDATA%\\Programs\\nodejs\\node.exe"',
+    '',
+    'if not defined NODE_EXE (',
+    '    echo Node.js not found. Installing Node.js LTS via built-in Windows installer (no winget required)...',
+    '    echo [2/6] Downloading official Node.js LTS MSI package...',
+    '    set "NODE_MSI=%TEMP%\\nodejs-lts-localbridge.msi"',
+    '    powershell -NoProfile -ExecutionPolicy Bypass -Command ^',
+    '      "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ' +
+      "$arch = if ([Environment]::Is64BitOperatingSystem) { 'x64' } else { 'x86' }; " +
+      "$index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -TimeoutSec 20; " +
+      '$lts = $index | Where-Object { $_.lts } | Select-Object -First 1; ' +
+      'if (-not $lts) { throw \'Could not resolve Node.js LTS version.\' }; ' +
+      "$ver = $lts.version; " +
+      "$url = 'https://nodejs.org/dist/' + $ver + '/node-' + $ver + '-' + $arch + '.msi'; " +
+      'Write-Host (\'Downloading \' + $url); ' +
+      'if (Get-Command curl.exe -ErrorAction SilentlyContinue) { & curl.exe -fL --retry 2 $url -o $env:NODE_MSI } ' +
+      'if (-not (Test-Path $env:NODE_MSI) -or ((Get-Item $env:NODE_MSI).Length -lt 1000000)) { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $env:NODE_MSI }"',
+    '    if errorlevel 1 (',
+    '        echo.',
+    '        echo ERROR: Could not download Node.js automatically. Check internet access on first setup or install from https://nodejs.org/',
+    '        pause',
+    '        exit /b 1',
+    '    )',
+    '    echo Installing Node.js LTS silently via msiexec...',
+    '    msiexec.exe /i "%NODE_MSI%" /qn /norestart',
+    '    if errorlevel 1 (',
+    '        echo Trying interactive progress Node.js install (UAC prompt may appear)...',
+    '        msiexec.exe /i "%NODE_MSI%" /passive /norestart',
+    '    )',
+    '    del /f /q "%NODE_MSI%" >nul 2>&1',
+    ') else (',
+    '    echo [2/6] Node.js already installed: "%NODE_EXE%"',
+    ')',
+    '',
+    'echo.',
+    'echo [3/6] Refreshing Node.js path...',
+    'set "PATH=%PATH%;%ProgramFiles%\\nodejs;%ProgramFiles(x86)%\\nodejs;%LOCALAPPDATA%\\Programs\\nodejs"',
+    'set "NODE_EXE="',
+    'for /f "delims=" %%N in (\'where node 2^>nul\') do if not defined NODE_EXE set "NODE_EXE=%%N"',
+    'if not defined NODE_EXE if exist "%ProgramFiles%\\nodejs\\node.exe" set "NODE_EXE=%ProgramFiles%\\nodejs\\node.exe"',
+    'if not defined NODE_EXE if exist "%ProgramFiles(x86)%\\nodejs\\node.exe" set "NODE_EXE=%ProgramFiles(x86)%\\nodejs\\node.exe"',
+    'if not defined NODE_EXE if exist "%LOCALAPPDATA%\\Programs\\nodejs\\node.exe" set "NODE_EXE=%LOCALAPPDATA%\\Programs\\nodejs\\node.exe"',
+    'if not defined NODE_EXE (',
+    '    echo ERROR: Node.js installation did not complete. Please install from https://nodejs.org/ and re-run.',
+    '    pause',
+    '    exit /b 1',
+    ')',
+    'for /f "delims=" %%V in (\'"%NODE_EXE%" --version\') do echo Node.js version: %%V',
+    '',
+    'echo.',
+    'echo [4/6] Installing LocalBridge Print Agent script...',
+    'if exist "%~dp0localbridge-print-agent.mjs" (',
+    '    copy /y "%~dp0localbridge-print-agent.mjs" "%AGENT_DIR%\\localbridge-print-agent.mjs" >nul',
+    ') else (',
+    `    curl.exe -fsSL ${curlAuthArg}"%HOST_URL%/api/agent/script" -o "%AGENT_DIR%\\localbridge-print-agent.mjs" 2>nul`,
+    '    if errorlevel 1 (',
+    '        powershell -NoProfile -ExecutionPolicy Bypass -Command ^',
+    `          "${psAuthHeader}Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri '${cleanServerUrl}/api/agent/script' -OutFile '%AGENT_DIR%\\localbridge-print-agent.mjs'"`,
+    '    )',
+    ')',
+    'if not exist "%AGENT_DIR%\\localbridge-print-agent.mjs" (',
+    `    echo ERROR: Could not obtain localbridge-print-agent.mjs from ${cleanServerUrl}.`,
+    '    echo Make sure the host PC is online at this IP, or generate a pairing token in Printers ^& Queue if PIN protection is active.',
+    '    pause',
+    '    exit /b 1',
+    ')',
+    '',
+    'echo.',
+    'echo [5/6] Creating background auto-reconnect launcher & Windows Scheduled Task...',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command ^',
+    '  "$dir = $env:AGENT_DIR; $node = $env:NODE_EXE; ' +
+      "$batLines = @('@echo off', 'setlocal', ('cd /d \"' + $dir + '\"'), ('if /I \"' + '%' + '~1\"==\"--boot\" timeout /t 10 /nobreak >nul'), ':LOOP', ('\"' + $node + '\" \"' + (Join-Path $dir 'localbridge-print-agent.mjs') + '\" --server \"${cleanServerUrl}\"${tokenArg}${shareArg} >> \"' + (Join-Path $dir 'agent.log') + '\" 2>&1'), 'timeout /t 5 /nobreak >nul', 'goto LOOP'); " +
+      '[IO.File]::WriteAllLines((Join-Path $dir \'run-agent.bat\'), $batLines, [Text.Encoding]::ASCII); ' +
+      "$vbsLines = @('Set WshShell = CreateObject(\"WScript.Shell\")', 'WshShell.Run Chr(34) & WScript.Arguments(0) & Chr(34) & \" --boot\", 0, False'); " +
+      '[IO.File]::WriteAllLines((Join-Path $dir \'run-agent-hidden.vbs\'), $vbsLines, [Text.Encoding]::ASCII)"',
+    '',
+    'REM Best-effort stop any existing hidden agent and register auto-start at Windows sign-in',
+    'taskkill /F /FI "WINDOWTITLE eq DragonGroup LocalBridge*" >nul 2>&1',
+    'schtasks /Create /F /TN "DragonGroupLocalBridgePrintAgent" /SC ONLOGON /RL HIGHEST /TR "wscript.exe //B \\"%AGENT_DIR%\\run-agent-hidden.vbs\\" \\"%AGENT_DIR%\\run-agent.bat\\"" >nul 2>&1',
+    'if errorlevel 1 (',
+    '    schtasks /Create /F /TN "DragonGroupLocalBridgePrintAgent" /SC ONLOGON /TR "wscript.exe //B \\"%AGENT_DIR%\\run-agent-hidden.vbs\\" \\"%AGENT_DIR%\\run-agent.bat\\"" >nul 2>&1',
+    ')',
+    '',
+    'REM Create Startup folder shortcut fallback for environments without Scheduled Task permission',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command ^',
+    '  "$s = New-Object -ComObject WScript.Shell; ' +
+      '$lnk = $s.CreateShortcut((Join-Path $env:APPDATA \'Microsoft\\Windows\\Start Menu\\Programs\\Startup\\DragonGroupLocalBridgePrintAgent.lnk\')); ' +
+      '$lnk.TargetPath = \'wscript.exe\'; ' +
+      '$lnk.Arguments = \'//B "\' + $env:AGENT_DIR + \'\\run-agent-hidden.vbs" "\' + $env:AGENT_DIR + \'\\run-agent.bat"\'; ' +
+      '$lnk.WorkingDirectory = $env:AGENT_DIR; ' +
+      '$lnk.Save()" >nul 2>&1',
+    '',
+    'REM Best-effort firewall rule for local LAN printer discovery',
+    'netsh advfirewall firewall add rule name="DragonGroup LocalBridge Print Agent" dir=out action=allow program="%NODE_EXE%" enable=yes >nul 2>&1',
+    '',
+    'echo.',
+    'echo [6/6] Starting LocalBridge Print Agent in background...',
+    'wscript.exe //B "%AGENT_DIR%\\run-agent-hidden.vbs" "%AGENT_DIR%\\run-agent.bat"',
+    'timeout /t 2 /nobreak >nul',
+    '',
+    `curl.exe -fsS --max-time 3 "%HOST_URL%/api/health" >nul 2>&1`,
+    'if %errorlevel% equ 0 (',
+    `    echo [OK] Connected to Host at ${cleanServerUrl}.`,
+    '    echo      Local printers on this PC are now shared with your LAN!',
+    ') else (',
+    `    echo [WAITING] Host ${cleanServerUrl} is offline right now.`,
+    '    echo           Background agent is running and will auto-connect as soon as Host starts.',
+    ')',
+    'echo.',
+    'echo Agent Folder: %AGENT_DIR%',
+    'echo Startup Task: DragonGroupLocalBridgePrintAgent (runs automatically at Windows sign-in)',
+    'echo.',
+    'pause',
+    '',
+  ];
+
+  return lines.join('\r\n');
+}
+

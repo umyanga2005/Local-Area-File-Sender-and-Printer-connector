@@ -9,6 +9,8 @@ import type {
   SharedFile,
 } from '../src/types.ts';
 
+export const DEFAULT_FIXED_LOCAL_IP = '192.168.1.250';
+
 export interface PersistedSecurityConfig {
   pinEnabled: boolean;
   pinSalt: string;
@@ -18,6 +20,7 @@ export interface PersistedSecurityConfig {
   githubToken?: string;
   autoSharePrinters: boolean;
   fixedLocalIp?: string;
+  fixedIpMode?: 'pinned' | 'auto';
   fixedPort?: number;
   strictBindFixedIp?: boolean;
 }
@@ -261,6 +264,10 @@ export function loadState(defaultHostName: string): PersistedState {
       hostDisplayName: defaultHostName,
       maxFileSizeMb: 10240,
       autoSharePrinters: true,
+      fixedLocalIp: DEFAULT_FIXED_LOCAL_IP,
+      fixedIpMode: 'pinned',
+      fixedPort: 3000,
+      strictBindFixedIp: false,
     },
   };
 
@@ -356,11 +363,21 @@ export function loadState(defaultHostName: string): PersistedState {
           typeof parsed.security?.autoSharePrinters === 'boolean'
             ? parsed.security.autoSharePrinters
             : true,
-        fixedLocalIp:
-          typeof parsed.security?.fixedLocalIp === 'string' &&
-          parsed.security.fixedLocalIp.trim().length > 0
-            ? parsed.security.fixedLocalIp.trim()
-            : undefined,
+        fixedLocalIp: (() => {
+          const explicitIp =
+            typeof parsed.security?.fixedLocalIp === 'string' &&
+            parsed.security.fixedLocalIp.trim().length > 0
+              ? parsed.security.fixedLocalIp.trim()
+              : undefined;
+          const mode = parsed.security?.fixedIpMode;
+          if (explicitIp) return explicitIp;
+          if (mode === 'auto') return undefined;
+          return DEFAULT_FIXED_LOCAL_IP;
+        })(),
+        fixedIpMode:
+          parsed.security?.fixedIpMode === 'auto'
+            ? ('auto' as const)
+            : ('pinned' as const),
         fixedPort:
           typeof parsed.security?.fixedPort === 'number' &&
           parsed.security.fixedPort >= 1024 &&
