@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ConnectedDevice,
   FileCategory,
   HostFileEntry,
   HostFsPickerResult,
@@ -37,6 +38,7 @@ import { HostFoldersBrowser } from './HostFoldersBrowser.tsx';
 interface FilesViewProps {
   files: SharedFile[];
   hostShares: HostShare[];
+  devices?: ConnectedDevice[];
   hostHostname: string;
   isHostClient: boolean;
   uploads: UploadTask[];
@@ -50,8 +52,16 @@ interface FilesViewProps {
   onDeleteFile: (fileId: string) => Promise<void>;
   onPreviewFile: (file: SharedFile) => void;
   onPrintFile: (file: SharedFile) => void;
-  onBrowseHostFilesystem: (dirPath?: string) => Promise<HostFsPickerResult>;
-  onLinkHostShare: (folderPath: string, label?: string) => Promise<HostShare>;
+  onBrowseHostFilesystem: (dirPath?: string, agentId?: string) => Promise<HostFsPickerResult>;
+  onLinkHostShare: (
+    folderPath: string,
+    label?: string,
+    target?: {
+      sourceKind: 'host' | 'remote-agent';
+      agentClientId?: string;
+      machineName?: string;
+    }
+  ) => Promise<HostShare>;
   onUnlinkHostShare: (shareId: string) => Promise<void>;
   onBrowseHostShare: (shareId: string, relativePath?: string) => Promise<HostShareBrowseResult>;
   onDownloadHostFile: (file: HostFileEntry) => Promise<void>;
@@ -89,6 +99,7 @@ function renderCategoryIcon(category: FileCategory) {
 export function FilesView({
   files,
   hostShares,
+  devices = [],
   hostHostname,
   isHostClient,
   uploads,
@@ -195,8 +206,8 @@ export function FilesView({
             }`}
           >
             <HardDrive className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Host Folders (Zero-Copy)</span>
-            <span className="sm:hidden">Host Folders</span>
+            <span className="hidden sm:inline">Shared Disk Folders</span>
+            <span className="sm:hidden">Disk Folders</span>
             <span className="font-mono tabular-nums opacity-80">{hostShares.length}</span>
           </button>
         </div>
@@ -204,13 +215,14 @@ export function FilesView({
         <span className="text-xs text-slate-400">
           {sourceMode === 'vault'
             ? 'Files uploaded from LAN devices live in data/vault/'
-            : 'Streams directly from host disk folders without copying'}
+            : 'Read-only stream directly from Host PC & Share PC folders'}
         </span>
       </div>
 
       {sourceMode === 'host-folders' ? (
         <HostFoldersBrowser
           hostShares={hostShares}
+          devices={devices}
           hostHostname={hostHostname}
           isHostClient={isHostClient}
           onBrowseHostFilesystem={onBrowseHostFilesystem}

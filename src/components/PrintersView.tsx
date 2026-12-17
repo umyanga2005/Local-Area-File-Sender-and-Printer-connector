@@ -33,11 +33,16 @@ interface PrintersViewProps {
   devices?: ConnectedDevice[];
   hostPlatform?: string;
   hostHostname?: string;
+  isHostClient?: boolean;
+  autoSharePrinters?: boolean;
+  mdnsActive?: boolean;
+  mdnsHostname?: string;
   osSpoolerAvailable: boolean;
   osSpoolerMessage: string;
   networkInterfaces: NetworkInterfaceInfo[];
   pinRequired: boolean;
   onRescan: () => Promise<void>;
+  onToggleAutoShare?: (enabled: boolean) => Promise<void>;
   onAddPrinter: (payload: {
     name: string;
     sourceType:
@@ -111,11 +116,16 @@ export function PrintersView({
   devices = [],
   hostPlatform,
   hostHostname,
+  isHostClient = false,
+  autoSharePrinters = true,
+  mdnsActive = false,
+  mdnsHostname,
   osSpoolerAvailable,
   osSpoolerMessage,
   networkInterfaces,
   pinRequired,
   onRescan,
+  onToggleAutoShare,
   onAddPrinter,
   onProbePrinter,
   onDeletePrinter,
@@ -126,6 +136,7 @@ export function PrintersView({
   onGenerateAgentToken,
 }: PrintersViewProps) {
   const [scanning, setScanning] = useState(false);
+  const [togglingAutoShare, setTogglingAutoShare] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [sourceType, setSourceType] = useState<
     | 'remote-agent-driver'
@@ -278,6 +289,50 @@ export function PrintersView({
               </button>
             </div>
           )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+            <span>Auto-Scan: Every 15s</span>
+            <span aria-hidden="true">·</span>
+            <span className={mdnsActive ? 'text-emerald-400' : 'text-slate-400'}>
+              {mdnsActive
+                ? `mDNS / Bonjour Active${mdnsHostname ? ` (${mdnsHostname})` : ''}`
+                : autoSharePrinters
+                  ? 'mDNS / Bonjour Standby (UDP 5353)'
+                  : 'Auto Network Discovery Paused'}
+            </span>
+            {isHostClient && onToggleAutoShare && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  disabled={togglingAutoShare}
+                  onClick={async () => {
+                    setTogglingAutoShare(true);
+                    setError(null);
+                    try {
+                      await onToggleAutoShare(!autoSharePrinters);
+                    } catch (err) {
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Could not update auto-share setting.'
+                      );
+                    } finally {
+                      setTogglingAutoShare(false);
+                    }
+                  }}
+                  className={`font-medium underline underline-offset-2 transition-colors ${
+                    autoSharePrinters
+                      ? 'text-blue-300 hover:text-blue-200'
+                      : 'text-amber-300 hover:text-amber-200'
+                  }`}
+                >
+                  {autoSharePrinters
+                    ? 'Auto-Share New Printers: ON'
+                    : 'Auto-Share New Printers: OFF'}
+                </button>
+              </>
+            )}
+          </div>
           <p className="text-xs text-slate-400">
             Click <strong className="text-slate-200">Use in Apps</strong> on any shared printer to
             add it to PDF viewers, Office, or browsers via IPP or Raw 9100.
@@ -535,9 +590,10 @@ export function PrintersView({
               </h3>
             </div>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              For printers without Wi-Fi or Ethernet that are connected via USB drivers to a
-              Windows, macOS, or Linux PC on your LAN, run this zero-dependency Node.js bridge
-              on that PC. Its installed driver printers immediately appear below for everyone.
+              For printers connected via USB drivers or local folders you want to share from another
+              Windows, macOS, or Linux PC on your LAN, run this zero-dependency Node.js bridge on
+              that PC (add <code className="font-mono text-xs text-blue-300">--share &quot;Path&quot;</code>{' '}
+              or pick folders directly in <strong className="text-slate-100">Shared Files</strong>).
             </p>
             <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2 bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
               <code className="text-xs font-mono text-slate-200 break-all flex-1">

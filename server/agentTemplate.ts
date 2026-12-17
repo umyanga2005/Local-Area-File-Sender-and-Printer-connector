@@ -1,13 +1,14 @@
 export function generatePrintAgentScript(defaultServerUrl: string): string {
   return `#!/usr/bin/env node
 /**
- * LocalBridge LAN — Workstation Print Bridge Agent
+ * LocalBridge LAN — Workstation Print & Folder Bridge Agent
  * Zero-dependency Node.js bridge that shares USB / driver-installed printers
- * on this workstation with every device on your Local Area Network.
+ * and selected local folders (read-only) on this PC with every device on your LAN.
  *
  * Usage:
  *   node localbridge-print-agent.mjs --server ${defaultServerUrl}
  *   node localbridge-print-agent.mjs --server ${defaultServerUrl} --token <PAIRING_TOKEN>
+ *   node localbridge-print-agent.mjs --server ${defaultServerUrl} --share "D:\\Invoices" --share "Design=C:\\Users\\Me\\Designs"
  */
 
 import { execFile } from 'node:child_process';
@@ -29,23 +30,375 @@ function parseArgs(argv) {
     token: '',
     name: os.hostname(),
     extraPrinters: [],
+    shares: [],
+    remoteBrowseEnabled: true,
   };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--server' && argv[i + 1]) out.server = argv[++i];
     else if (argv[i] === '--token' && argv[i + 1]) out.token = argv[++i];
     else if (argv[i] === '--name' && argv[i + 1]) out.name = argv[++i];
+    else if (argv[i] === '--no-remote-browse') out.remoteBrowseEnabled = false;
     else if (argv[i] === '--printer' && argv[i + 1]) {
       const raw = argv[++i];
       for (const item of raw.split(',')) {
         const clean = item.trim();
         if (clean) out.extraPrinters.push(clean);
       }
+    } else if (argv[i] === '--share' && argv[i + 1]) {
+      const raw = argv[++i].trim();
+      if (raw) out.shares.push(raw);
     }
   }
   return out;
 }
 
 const config = parseArgs(process.argv);
+
+function expandUserPath(rawPath) {
+  const trimmed = String(rawPath || '').trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function getSystemRoots() {
+  if (process.platform === 'win32') {
+    const drives = [];
+    for (let code = 67; code <= 90; code++) {
+      const root = String.fromCharCode(code) + ':\\\\';
+      try {
+        if (fs.existsSync(root)) drives.push(root);
+      } catch {
+        // skip inaccessible drive
+      }
+    }
+    return drives.length > 0 ? drives : ['C:\\\\'];
+  }
+  return ['/'];
+}
+
+function parseShareSpec(spec) {
+  const idx = spec.indexOf('=');
+  if (idx > 0) {
+    const left = spec.slice(0, idx).trim();
+    const right = spec.slice(idx + 1).trim();
+    if (left && right && !left.includes('/') && !left.includes('\\\\') && !left.includes(':')) {
+      return { customLabel: left.slice(0, 80), rawPath: right };
+    }
+  }
+  return { customLabel: '', rawPath: spec };
+}
+
+function discoverCliShares() {
+  const hostName = config.name || os.hostname();
+  const list = [];
+  const seenPaths = new Set();
+
+  for (const rawSpec of config.shares) {
+    const { customLabel, rawPath } = parseShareSpec(rawSpec);
+    try {
+      const expanded = expandUserPath(rawPath);
+      const resolved = path.resolve(expanded);
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        console.warn('Skipping --share (not a directory):', rawPath);
+        continue;
+      }
+      const canonical = fs.realpathSync(resolved);
+      const normKey = process.platform === 'win32' ? canonical.toLowerCase() : canonical;
+      if (seenPaths.has(normKey)) continue;
+      seenPaths.add(normKey);
+
+      const idHash = crypto
+        .createHash('sha1')
+        .update(hostName.toLowerCase() + '|' + normKey)
+        .digest('hex')
+        .slice(0, 16);
+      const label = customLabel || path.basename(canonical) || canonical;
+      list.push({
+        id: 'agent-share:' + idHash,
+        label,
+        rootPath: canonical,
+        addedByDevice: hostName,
+        createdAt: new Date().toISOString(),
+        exists: true,
+        sourceKind: 'remote-agent',
+        machineName: hostName,
+        managedByAgent: true,
+      });
+    } catch (err) {
+      console.warn('Skipping --share (' + rawPath + '):', err?.message || err);
+    }
+  }
+  return list;
+}
+
+const MIME_MAP = {
+  pdf: 'application/pdf',
+  txt: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  xml: 'application/xml; charset=utf-8',
+  yaml: 'text/yaml; charset=utf-8',
+  yml: 'text/yaml; charset=utf-8',
+  ini: 'text/plain; charset=utf-8',
+  conf: 'text/plain; charset=utf-8',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  zip: 'application/zip',
+  gz: 'application/gzip',
+  tar: 'application/x-tar',
+  '7z': 'application/x-7z-compressed',
+  rar: 'application/vnd.rar',
+  iso: 'application/x-iso9660-image',
+};
+
+function guessMimeType(filename) {
+  const ext = path.extname(filename).replace(/^\\./, '').toLowerCase();
+  return MIME_MAP[ext] || 'application/octet-stream';
+}
+
+function classifyFile(filename, mimeType) {
+  const ext = path.extname(filename).replace(/^\\./, '').toLowerCase();
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tiff', 'ico', 'heic'].includes(ext)) {
+    return { extension: ext || 'img', category: 'image' };
+  }
+  if (mime === 'application/pdf' || mime.startsWith('text/') || ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'csv', 'txt', 'md', 'rtf', 'json', 'xml', 'yaml', 'yml', 'log'].includes(ext)) {
+    return { extension: ext || 'doc', category: 'document' };
+  }
+  if (['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz', 'iso'].includes(ext)) {
+    return { extension: ext || 'zip', category: 'archive' };
+  }
+  if (mime.startsWith('audio/') || mime.startsWith('video/') || ['mp3', 'wav', 'flac', 'aac', 'ogg', 'mp4', 'mkv', 'mov', 'avi', 'webm'].includes(ext)) {
+    return { extension: ext || 'media', category: 'media' };
+  }
+  if (['exe', 'msi', 'dmg', 'pkg', 'deb', 'rpm', 'appimage', 'apk', 'sh', 'bat', 'ps1'].includes(ext)) {
+    return { extension: ext || 'bin', category: 'executable' };
+  }
+  return { extension: ext || 'bin', category: 'other' };
+}
+
+function normalizeRelativePath(rawRel) {
+  if (!rawRel) return '';
+  if (rawRel.includes('\\0')) {
+    throw new Error('Invalid path.');
+  }
+  const normalizedSlashes = rawRel.replace(/\\\\/g, '/').trim();
+  if (!normalizedSlashes || normalizedSlashes === '/') return '';
+  if (path.isAbsolute(rawRel) || /^[a-zA-Z]:/.test(normalizedSlashes)) {
+    throw new Error('Absolute paths are not permitted inside shared folders.');
+  }
+  const segments = normalizedSlashes.split('/').filter((s) => s.length > 0 && s !== '.');
+  for (const seg of segments) {
+    if (seg === '..') {
+      throw new Error('Directory traversal is not permitted.');
+    }
+  }
+  return segments.join('/');
+}
+
+async function browseLocalFilesystem(requestedPath) {
+  if (!config.remoteBrowseEnabled) {
+    throw new Error('Remote filesystem browsing is disabled on this Share PC (--no-remote-browse).');
+  }
+  const homePath = os.homedir();
+  const roots = getSystemRoots();
+  let target = requestedPath && requestedPath.trim() ? expandUserPath(requestedPath) : homePath;
+  if (target.includes('\\0')) throw new Error('Invalid folder path.');
+  target = path.resolve(target);
+  const stat = await fs.promises.stat(target).catch(() => null);
+  if (!stat || !stat.isDirectory()) {
+    throw new Error('Folder does not exist on this workstation: ' + target);
+  }
+  const canonical = await fs.promises.realpath(target).catch(() => target);
+  const parsedRoot = path.parse(canonical).root;
+  const parent = canonical === parsedRoot ? null : path.dirname(canonical);
+
+  const entries = await fs.promises.readdir(canonical, { withFileTypes: true });
+  const directories = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    const full = path.join(canonical, entry.name);
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      try {
+        isDir = (await fs.promises.stat(full)).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    if (isDir) directories.push({ name: entry.name, fullPath: full });
+  }
+  directories.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+  return {
+    currentPath: canonical,
+    parentPath: parent,
+    homePath,
+    roots,
+    directories: directories.slice(0, 400),
+  };
+}
+
+function assertShareAllowed(rootPath) {
+  if (config.remoteBrowseEnabled) return;
+  const targetReal = fs.realpathSync(path.resolve(rootPath));
+  const allowed = discoverCliShares().some((s) => s.rootPath === targetReal);
+  if (!allowed) {
+    throw new Error('Remote access to unconfigured folder is disabled by --no-remote-browse.');
+  }
+}
+
+async function resolveLocalShareTarget(rootPath, rawRelPath, expectedType) {
+  assertShareAllowed(rootPath);
+  const cleanRelativePath = normalizeRelativePath(rawRelPath);
+  const rootStat = await fs.promises.stat(rootPath).catch(() => null);
+  if (!rootStat || !rootStat.isDirectory()) {
+    throw new Error('Shared folder is currently unavailable on ' + (config.name || os.hostname()) + '.');
+  }
+  const rootReal = await fs.promises.realpath(rootPath);
+  const segments = cleanRelativePath ? cleanRelativePath.split('/') : [];
+  const candidate = path.resolve(rootReal, ...segments);
+  const boundaryPrefix = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
+  if (candidate !== rootReal && !candidate.startsWith(boundaryPrefix)) {
+    throw new Error('Path escapes shared folder boundary.');
+  }
+  const realTarget = await fs.promises.realpath(candidate).catch(() => {
+    throw new Error('Requested file or folder was not found.');
+  });
+  if (realTarget !== rootReal && !realTarget.startsWith(boundaryPrefix)) {
+    throw new Error('Symlink target escapes shared folder boundary.');
+  }
+  const targetStat = await fs.promises.stat(realTarget);
+  if (expectedType === 'dir' && !targetStat.isDirectory()) {
+    throw new Error('Requested path is not a folder.');
+  }
+  if (expectedType === 'file' && !targetStat.isFile()) {
+    throw new Error('Requested path is not a file.');
+  }
+  return { rootReal, targetReal: realTarget, cleanRelativePath, stat: targetStat };
+}
+
+async function listLocalShareContents(shareMeta, rawRelPath) {
+  const { rootReal, targetReal, cleanRelativePath } = await resolveLocalShareTarget(
+    shareMeta.rootPath,
+    rawRelPath,
+    'dir'
+  );
+  const entries = await fs.promises.readdir(targetReal, { withFileTypes: true });
+  const folders = [];
+  const files = [];
+  const boundaryPrefix = rootReal.endsWith(path.sep) ? rootReal : rootReal + path.sep;
+
+  for (const entry of entries) {
+    const entryFull = path.join(targetReal, entry.name);
+    let realEntry;
+    let st;
+    try {
+      realEntry = await fs.promises.realpath(entryFull);
+      if (realEntry !== rootReal && !realEntry.startsWith(boundaryPrefix)) {
+        continue;
+      }
+      st = await fs.promises.stat(realEntry);
+    } catch {
+      continue;
+    }
+    const childRel = cleanRelativePath ? cleanRelativePath + '/' + entry.name : entry.name;
+    if (st.isDirectory()) {
+      folders.push({
+        name: entry.name,
+        relativePath: childRel,
+        modifiedAt: st.mtime.toISOString(),
+      });
+    } else if (st.isFile()) {
+      const mimeType = guessMimeType(entry.name);
+      const cls = classifyFile(entry.name, mimeType);
+      files.push({
+        shareId: shareMeta.id,
+        name: entry.name,
+        relativePath: childRel,
+        mimeType,
+        extension: cls.extension,
+        category: cls.category,
+        sizeBytes: st.size,
+        modifiedAt: st.mtime.toISOString(),
+      });
+    }
+  }
+
+  folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  files.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+  const breadcrumbs = [{ label: shareMeta.label, relativePath: '' }];
+  if (cleanRelativePath) {
+    let acc = '';
+    for (const part of cleanRelativePath.split('/')) {
+      acc = acc ? acc + '/' + part : part;
+      breadcrumbs.push({ label: part, relativePath: acc });
+    }
+  }
+
+  return {
+    share: { ...shareMeta, exists: true },
+    currentPath: cleanRelativePath,
+    breadcrumbs,
+    folders,
+    files,
+  };
+}
+
+function streamFileToRelay(filePath, fileSize, relayUrl) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(relayUrl);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const req = transport.request(
+      parsed,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(fileSize),
+        },
+      },
+      (res) => {
+        res.resume();
+        if ((res.statusCode || 500) >= 400) {
+          reject(new Error('Relay upload failed with HTTP ' + res.statusCode));
+          return;
+        }
+        resolve();
+      }
+    );
+    req.on('error', reject);
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', (err) => {
+      req.destroy(err);
+      reject(err);
+    });
+    stream.pipe(req);
+  });
+}
 
 const WINDOWS_DISCOVER_PS = [
   '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
@@ -357,6 +710,7 @@ function connectAgent() {
   let pingTimer = null;
   let reconnectScheduled = false;
   let lastPrinterSignature = '';
+  let lastShareSignature = '';
 
   const safeWriteFrame = (opcode, data) => {
     if (!socket.destroyed && socket.writable) {
@@ -379,6 +733,19 @@ function connectAgent() {
       console.log('Sharing', list.length, 'local driver printer(s):');
       for (const p of list) {
         console.log('  -', p.name, '[' + p.status + ']', '(' + p.driverDetail + ')');
+      }
+    }
+  };
+
+  const logShares = (list) => {
+    const sig = list.map((s) => s.id + ':' + s.rootPath + ':' + s.exists).join('|');
+    if (sig !== lastShareSignature) {
+      lastShareSignature = sig;
+      if (list.length > 0) {
+        console.log('Sharing', list.length, 'read-only folder(s):');
+        for (const s of list) {
+          console.log('  -', s.label, '->', s.rootPath);
+        }
       }
     }
   };
@@ -422,8 +789,10 @@ function connectAgent() {
       }
       handshakeDone = true;
       const printers = await discoverLocalDriverPrinters();
+      const shares = discoverCliShares();
       console.log('Connected to', config.server);
       logPrinters(printers);
+      logShares(shares);
 
       sendJson({
         type: 'bridge:hello',
@@ -431,12 +800,25 @@ function connectAgent() {
         osLabel: os.platform() + ' (' + os.arch() + ')',
         token: config.token || undefined,
         printers,
+        shares,
+        remoteBrowseEnabled: config.remoteBrowseEnabled,
       });
 
       printerTimer = setInterval(async () => {
         const updated = await discoverLocalDriverPrinters();
         logPrinters(updated);
         sendJson({ type: 'bridge:printers', printers: updated });
+
+        const updatedShares = discoverCliShares();
+        const nextShareSig = updatedShares.map((s) => s.id + ':' + s.rootPath + ':' + s.exists).join('|');
+        if (nextShareSig !== lastShareSignature) {
+          logShares(updatedShares);
+          sendJson({
+            type: 'bridge:shares',
+            shares: updatedShares,
+            remoteBrowseEnabled: config.remoteBrowseEnabled,
+          });
+        }
       }, 15_000);
 
       pingTimer = setInterval(() => {
@@ -478,7 +860,6 @@ function connectAgent() {
         break;
       }
       if (opcode === 0x09) {
-        // Respond to server PING with a valid RFC 6455 MASKED PONG
         safeWriteFrame(0x0a, payload);
         continue;
       }
@@ -519,6 +900,67 @@ function connectAgent() {
             } finally {
               if (tempFile) fs.promises.unlink(tempFile).catch(() => {});
             }
+          } else if (msg.type === 'bridge:fs_browse') {
+            try {
+              const data = await browseLocalFilesystem(msg.path);
+              sendJson({
+                type: 'bridge:fs_browse_result',
+                requestId: msg.requestId,
+                ok: true,
+                data,
+              });
+            } catch (err) {
+              sendJson({
+                type: 'bridge:fs_browse_result',
+                requestId: msg.requestId,
+                ok: false,
+                error: err?.message || 'Unable to inspect workstation folder.',
+              });
+            }
+          } else if (msg.type === 'bridge:share_browse') {
+            try {
+              const data = await listLocalShareContents(
+                {
+                  id: msg.shareId,
+                  label: msg.label || path.basename(msg.rootPath || '') || 'Shared Folder',
+                  rootPath: msg.rootPath,
+                  addedByDevice: config.name,
+                  createdAt: msg.createdAt || new Date().toISOString(),
+                  sourceKind: 'remote-agent',
+                  machineName: config.name,
+                },
+                msg.relativePath || ''
+              );
+              sendJson({
+                type: 'bridge:share_browse_result',
+                requestId: msg.requestId,
+                ok: true,
+                data,
+              });
+            } catch (err) {
+              sendJson({
+                type: 'bridge:share_browse_result',
+                requestId: msg.requestId,
+                ok: false,
+                error: err?.message || 'Unable to browse shared folder.',
+              });
+            }
+          } else if (msg.type === 'bridge:share_fetch_file') {
+            try {
+              const resolved = await resolveLocalShareTarget(
+                msg.rootPath,
+                msg.relativePath || '',
+                'file'
+              );
+              const relayUrl = new URL(msg.relayPath, config.server).toString();
+              await streamFileToRelay(resolved.targetReal, resolved.stat.size, relayUrl);
+            } catch (err) {
+              sendJson({
+                type: 'bridge:share_fetch_error',
+                requestId: msg.requestId,
+                error: err?.message || 'Failed to read shared file.',
+              });
+            }
           } else if (msg.type === 'error') {
             console.error('Server error:', msg.message);
             if (/token/i.test(msg.message || '')) {
@@ -551,13 +993,13 @@ function connectAgent() {
   socket.on('error', (err) => {
     console.error('Socket error:', err.message);
     if (err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || err.code === 'EHOSTUNREACH') {
-      console.error('Tip: Make sure the Linux host server is running and port 3000 is allowed (sudo ufw allow 3000/tcp).');
+      console.error('Tip: Make sure the host server is running and port 3000 is allowed (sudo ufw allow 3000/tcp).');
     }
     cleanupAndRetry();
   });
 }
 
-console.log('Starting LocalBridge LAN Print Agent for', config.name, '->', config.server);
+console.log('Starting LocalBridge LAN Print & Folder Agent for', config.name, '->', config.server);
 connectAgent();
 `;
 }

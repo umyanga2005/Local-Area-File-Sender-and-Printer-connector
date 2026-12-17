@@ -10,6 +10,9 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type {
   AppUpdateStatus,
   ConnectedDevice,
+  HostFsPickerResult,
+  HostShare,
+  HostShareBrowseResult,
   PrintJob,
   PrinterTarget,
   SecurityStatus,
@@ -19,6 +22,7 @@ import type {
   WsServerMessage,
 } from './src/types.ts';
 import { generatePrintAgentScript } from './server/agentTemplate.ts';
+import { MdnsServiceResponder } from './server/mdns.ts';
 import {
   getLanInterfaces,
   isLocalHostAddress,
@@ -124,6 +128,16 @@ interface AgentPrinterSpec {
   isDefault?: boolean;
 }
 
+interface AgentShareSpec {
+  id?: string;
+  label?: string;
+  rootPath?: string;
+  addedByDevice?: string;
+  createdAt?: string;
+  exists?: boolean;
+  machineName?: string;
+}
+
 interface WsSession {
   clientId: string;
   ws: WebSocket;
@@ -137,6 +151,8 @@ interface WsSession {
   lastHeartbeatAt: string;
   isAlive: boolean;
   bridgedPrinters: PrinterTarget[];
+  bridgedShares: HostShare[];
+  remoteBrowseEnabled: boolean;
 }
 
 const sessions = new Map<string, WsSession>();
@@ -167,23 +183,12 @@ function getSecurityStatus(authenticated: boolean, isHostClient: boolean): Secur
     ownerName: SYSTEM_OWNER,
     hostDisplayName: state.security.hostDisplayName,
     maxFileSizeMb: state.security.maxFileSizeMb,
+    autoSharePrinters: state.security.autoSharePrinters !== false,
   };
 }
 
 const rawGatewayManager = new RawTcp9100Manager();
-
-function ensurePrinterGatewayConfig(printerKey: string) {
-  let cfg = state.printerGateways[printerKey];
-  if (!cfg) {
-    cfg = {
-      token: crypto.randomBytes(12).toString('hex'),
-      rawEnabled: false,
-    };
-    state.printerGateways[printerKey] = cfg;
-    saveState(state);
-  }
-  return cfg;
-}
+const mdnsResponder = new MdnsServiceResponder();
 
 function allocateNextRawPort(): number {
   const used = new Set<number>();
@@ -195,6 +200,34 @@ function allocateNextRawPort(): number {
     candidate += 1;
   }
   return candidate;
+}
+
+function ensurePrinterGatewayConfig(printerKey: string) {
+  let cfg = state.printerGateways[printerKey];
+  let dirty = false;
+  const autoShare = state.security.autoSharePrinters !== false;
+
+  if (!cfg) {
+    cfg = {
+      token: crypto.randomBytes(12).toString('hex'),
+      rawEnabled: autoShare,
+      rawPort: autoShare ? allocateNextRawPort() : undefined,
+      rawUserDisabled: false,
+    };
+    state.printerGateways[printerKey] = cfg;
+    dirty = true;
+  } else if (autoShare && !cfg.rawUserDisabled && (!cfg.rawEnabled || !cfg.rawPort)) {
+    if (!cfg.rawPort) {
+      cfg.rawPort = allocateNextRawPort();
+    }
+    cfg.rawEnabled = true;
+    dirty = true;
+  }
+
+  if (dirty) {
+    saveState(state);
+  }
+  return cfg;
 }
 
 function findActivePrintBridgeSession(
@@ -326,11 +359,93 @@ function buildConnectedDevices(): ConnectedDevice[] {
   return list;
 }
 
-function buildHostSharesWithStatus() {
-  return state.hostShares.map((share) => ({
-    ...share,
-    exists: fs.existsSync(share.rootPath),
-  }));
+function normalizeShareRootKey(rawPath: string): string {
+  const cleaned = (rawPath || '').trim().replace(/[\\/]+$/, '');
+  return process.platform === 'win32' || /^[a-zA-Z]:/.test(cleaned)
+    ? cleaned.toLowerCase()
+    : cleaned;
+}
+
+function buildHostSharesWithStatus(): HostShare[] {
+  const liveAgentShares: HostShare[] = [];
+  for (const s of sessions.values()) {
+    if (s.kind === 'print-bridge' && s.authenticated) {
+      for (const share of s.bridgedShares) {
+        liveAgentShares.push({
+          ...share,
+          agentClientId: s.clientId,
+          machineName: share.machineName || s.deviceName,
+          sourceKind: 'remote-agent',
+          managedByAgent: true,
+        });
+      }
+    }
+  }
+
+  const seenRemoteKeys = new Set<string>();
+  const combined: HostShare[] = [];
+
+  for (const share of state.hostShares) {
+    if (share.sourceKind === 'remote-agent') {
+      const machineKey = (share.machineName || share.addedByDevice || '').trim().toLowerCase();
+      const dedupKey = `${machineKey}|${normalizeShareRootKey(share.rootPath)}`;
+      seenRemoteKeys.add(dedupKey);
+      const matched = findActivePrintBridgeSession(share.machineName || share.addedByDevice);
+      combined.push({
+        ...share,
+        sourceKind: 'remote-agent',
+        machineName: share.machineName || share.addedByDevice,
+        agentClientId: matched?.clientId,
+        exists: Boolean(matched && matched.ws.readyState === WebSocket.OPEN),
+      });
+    } else {
+      combined.push({
+        ...share,
+        sourceKind: 'host',
+        machineName: share.machineName || HOST_HOSTNAME,
+        exists: fs.existsSync(share.rootPath),
+      });
+    }
+  }
+
+  for (const agentShare of liveAgentShares) {
+    const machineKey = (agentShare.machineName || agentShare.addedByDevice || '').trim().toLowerCase();
+    const dedupKey = `${machineKey}|${normalizeShareRootKey(agentShare.rootPath)}`;
+    if (!seenRemoteKeys.has(dedupKey)) {
+      seenRemoteKeys.add(dedupKey);
+      combined.push(agentShare);
+    }
+  }
+
+  return combined;
+}
+
+function findShareById(shareId: string): { share: HostShare; agent?: WsSession } | null {
+  const all = buildHostSharesWithStatus();
+  const share = all.find((s) => s.id === shareId);
+  if (!share) return null;
+  if (share.sourceKind === 'remote-agent') {
+    const agent =
+      (share.agentClientId ? sessions.get(share.agentClientId) : undefined) ||
+      findActivePrintBridgeSession(share.machineName || share.addedByDevice);
+    return { share, agent };
+  }
+  return { share };
+}
+
+async function syncMdnsServices(): Promise<void> {
+  try {
+    const interfaces = await getLanInterfaces(PORT);
+    mdnsResponder.sync({
+      port: PORT,
+      hostName: state.security.hostDisplayName || HOST_HOSTNAME,
+      printers: buildAllPrinters(),
+      interfaces,
+      enabled: state.security.autoSharePrinters !== false,
+    });
+  } catch {
+    // Non-fatal in sandboxed or headless environments
+  }
 }
 
 const githubTokenProvider: TokenProvider = {
@@ -342,6 +457,7 @@ async function buildSnapshot(
   isHostClient: boolean
 ): Promise<WorkspaceSnapshot> {
   const networkInterfaces = isHostClient ? await getLanInterfaces(PORT) : [];
+  const mdns = mdnsResponder.getStatus();
   return {
     files: state.files,
     hostShares: buildHostSharesWithStatus(),
@@ -357,6 +473,8 @@ async function buildSnapshot(
     ownerName: SYSTEM_OWNER,
     security: getSecurityStatus(authenticated, isHostClient),
     updateStatus: isHostClient ? getCurrentUpdateStatus(githubTokenProvider) : undefined,
+    mdnsActive: mdns.active,
+    mdnsHostname: mdns.hostname,
   };
 }
 
@@ -645,8 +763,138 @@ async function syncRawGatewayListeners(): Promise<void> {
 async function startServer(): Promise<void> {
   await refreshPrinters();
   await syncRawGatewayListeners();
+  await syncMdnsServices();
+
+  interface PendingBridgeRpc {
+    resolve: (value: unknown) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }
+  const pendingBridgeRpc = new Map<string, PendingBridgeRpc>();
+
+  interface PendingFileRelay {
+    token: string;
+    onStream: (req: express.Request, res: express.Response) => void;
+    onError: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }
+  const pendingFileRelays = new Map<string, PendingFileRelay>();
+
+  function sendBridgeRpc<T>(
+    agent: WsSession,
+    payload: Record<string, unknown>,
+    timeoutMs = 12_000
+  ): Promise<T> {
+    if (agent.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(
+        new Error(`Workstation "${agent.deviceName}" is not currently connected.`)
+      );
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingBridgeRpc.delete(requestId);
+        reject(new Error(`Timed out waiting for response from ${agent.deviceName}.`));
+      }, timeoutMs);
+      pendingBridgeRpc.set(requestId, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer,
+      });
+      safeWsSend(agent.ws, JSON.stringify({ ...payload, requestId }));
+    });
+  }
+
+  function requestRemoteFileStream(
+    agent: WsSession,
+    share: HostShare,
+    relativePath: string,
+    onStream: (req: express.Request, res: express.Response) => void,
+    onError: (err: Error) => void,
+    timeoutMs = 15_000
+  ): void {
+    if (agent.ws.readyState !== WebSocket.OPEN) {
+      onError(new Error(`Workstation "${agent.deviceName}" is offline.`));
+      return;
+    }
+    const requestId = crypto.randomUUID();
+    const token = crypto.randomBytes(16).toString('hex');
+    const timer = setTimeout(() => {
+      pendingFileRelays.delete(requestId);
+      onError(new Error(`Timed out streaming file from ${agent.deviceName}.`));
+    }, timeoutMs);
+
+    pendingFileRelays.set(requestId, { token, onStream, onError, timer });
+    safeWsSend(
+      agent.ws,
+      JSON.stringify({
+        type: 'bridge:share_fetch_file',
+        requestId,
+        shareId: share.id,
+        rootPath: share.rootPath,
+        relativePath,
+        relayPath: `/api/bridge-file-relay/${requestId}?token=${token}`,
+      })
+    );
+  }
+
+  function fetchRemoteShareFileToSpool(
+    agent: WsSession,
+    share: HostShare,
+    relativePath: string,
+    fileName: string
+  ): Promise<{ spoolName: string; filePath: string; sizeBytes: number }> {
+    return new Promise((resolve, reject) => {
+      requestRemoteFileStream(
+        agent,
+        share,
+        relativePath,
+        (relayReq, relayRes) => {
+          const spoolName = `${crypto.randomUUID()}-${sanitizeFilename(fileName)}`;
+          const targetPath = resolveSpoolPath(spoolName);
+          const out = fs.createWriteStream(targetPath);
+          let bytesWritten = 0;
+
+          relayReq.on('data', (chunk: Buffer) => {
+            bytesWritten += chunk.length;
+          });
+          relayReq.on('error', (err) => {
+            out.destroy();
+            fs.promises.unlink(targetPath).catch(() => {});
+            relayRes.status(500).end();
+            reject(err);
+          });
+          out.on('error', (err) => {
+            fs.promises.unlink(targetPath).catch(() => {});
+            relayRes.status(500).end();
+            reject(err);
+          });
+          out.on('finish', () => {
+            relayRes.status(200).json({ ok: true });
+            resolve({ spoolName, filePath: targetPath, sizeBytes: bytesWritten });
+          });
+          relayReq.pipe(out);
+        },
+        reject
+      );
+    });
+  }
 
   const app = express();
+
+  // Raw streaming relay route for remote Share PC files (MUST precede express.json())
+  app.post('/api/bridge-file-relay/:requestId', (req, res) => {
+    const entry = pendingFileRelays.get(req.params.requestId);
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    if (!entry || !constantTimeEqualToken(token, entry.token)) {
+      res.status(404).json({ error: 'Relay transfer not found or expired.' });
+      return;
+    }
+    clearTimeout(entry.timer);
+    pendingFileRelays.delete(req.params.requestId);
+    entry.onStream(req, res);
+  });
+
   app.use(express.json({ limit: '2mb' }));
 
   const requireAuth: express.RequestHandler = (req, res, next) => {
@@ -733,7 +981,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/security/settings', requireAuth, requireHostOrigin, (req, res) => {
+  app.post('/api/security/settings', requireAuth, requireHostOrigin, async (req, res) => {
     const hostDisplayName =
       typeof req.body?.hostDisplayName === 'string'
         ? req.body.hostDisplayName.trim().slice(0, 64)
@@ -749,7 +997,31 @@ async function startServer(): Promise<void> {
     saveState(state);
     const status = getSecurityStatus(true, true);
     broadcastSecurityUpdated();
+    await syncMdnsServices();
     res.json(status);
+  });
+
+  app.post('/api/security/auto-share', requireAuth, requireHostOrigin, async (req, res) => {
+    const enabled = Boolean(req.body?.enabled);
+    state.security.autoSharePrinters = enabled;
+    if (enabled) {
+      for (const printer of buildAllPrintersRaw()) {
+        ensurePrinterGatewayConfig(getStablePrinterKey(printer));
+      }
+    }
+    saveState(state);
+    await syncRawGatewayListeners();
+    await syncMdnsServices();
+    const printers = buildAllPrinters();
+    const mdns = mdnsResponder.getStatus();
+    broadcastSecurityUpdated();
+    broadcast({ type: 'printers:updated', printers });
+    res.json({
+      security: getSecurityStatus(true, true),
+      printers,
+      mdnsActive: mdns.active,
+      mdnsHostname: mdns.hostname,
+    });
   });
 
   // Workspace snapshot
@@ -1104,9 +1376,47 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Zero-copy host folder sharing (host manages links; all LAN clients have read-only browse/download/print)
+  // Zero-copy host & Share PC folder sharing (host manages links; all LAN clients have read-only browse/download/print)
   app.get('/api/host-fs/browse', requireAuth, requireHostOrigin, async (req, res) => {
     const requestedPath = typeof req.query.path === 'string' ? req.query.path : undefined;
+    const agentId = typeof req.query.agentId === 'string' ? req.query.agentId.trim() : '';
+
+    if (agentId) {
+      const agent = sessions.get(agentId);
+      if (
+        !agent ||
+        agent.kind !== 'print-bridge' ||
+        !agent.authenticated ||
+        agent.ws.readyState !== WebSocket.OPEN
+      ) {
+        res.status(503).json({
+          error: 'Selected Share PC is currently offline or disconnected.',
+        });
+        return;
+      }
+      if (!agent.remoteBrowseEnabled) {
+        res.status(403).json({
+          error: `Remote folder browsing is disabled on ${agent.deviceName} (--no-remote-browse). Pass --share on that PC instead.`,
+        });
+        return;
+      }
+      try {
+        const result = await sendBridgeRpc<HostFsPickerResult>(agent, {
+          type: 'bridge:fs_browse',
+          path: requestedPath,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : `Unable to inspect folders on ${agent.deviceName}.`,
+        });
+      }
+      return;
+    }
+
     try {
       const result = await browseHostFilesystem(requestedPath);
       res.json(result);
@@ -1120,14 +1430,140 @@ async function startServer(): Promise<void> {
   app.post('/api/host-shares', requireAuth, requireHostOrigin, async (req, res) => {
     const folderPath = typeof req.body?.path === 'string' ? req.body.path : '';
     const customLabel = typeof req.body?.label === 'string' ? req.body.label : undefined;
+    const sourceKind =
+      req.body?.sourceKind === 'remote-agent' ? 'remote-agent' : 'host';
+    const agentClientId =
+      typeof req.body?.agentClientId === 'string' ? req.body.agentClientId.trim() : '';
+    const requestedMachine =
+      typeof req.body?.machineName === 'string' ? req.body.machineName.trim() : '';
     const deviceName =
       typeof req.body?.deviceName === 'string' && req.body.deviceName.trim()
         ? req.body.deviceName.trim()
         : HOST_HOSTNAME;
 
+    if (sourceKind === 'remote-agent') {
+      if (!folderPath.trim()) {
+        res.status(400).json({ error: 'Enter a folder path on the selected Share PC.' });
+        return;
+      }
+      const agent =
+        (agentClientId ? sessions.get(agentClientId) : undefined) ||
+        findActivePrintBridgeSession(requestedMachine);
+
+      if (
+        !agent ||
+        agent.kind !== 'print-bridge' ||
+        !agent.authenticated ||
+        agent.ws.readyState !== WebSocket.OPEN
+      ) {
+        res.status(503).json({
+          error: `Share PC "${requestedMachine || 'workstation'}" is offline. Keep localbridge-print-agent.mjs running on that PC.`,
+        });
+        return;
+      }
+
+      if (!agent.remoteBrowseEnabled) {
+        res.status(403).json({
+          error: `Remote folder picking is disabled on ${agent.deviceName} (--no-remote-browse). Share folders using --share on its command line.`,
+        });
+        return;
+      }
+
+      try {
+        const verified = await sendBridgeRpc<HostFsPickerResult>(agent, {
+          type: 'bridge:fs_browse',
+          path: folderPath.trim(),
+        });
+        const canonicalRoot = (verified.currentPath || folderPath.trim()).trim();
+        const machineName = agent.deviceName || requestedMachine || 'Share PC';
+        const machineKey = machineName.trim().toLowerCase();
+        const targetKey = normalizeShareRootKey(canonicalRoot);
+
+        // If the agent already exposes this path via CLI --share, return it without duplicating
+        const cliMatch = agent.bridgedShares.find(
+          (s) => normalizeShareRootKey(s.rootPath) === targetKey
+        );
+        if (cliMatch) {
+          res.status(200).json({
+            share: {
+              ...cliMatch,
+              sourceKind: 'remote-agent',
+              machineName,
+              agentClientId: agent.clientId,
+              managedByAgent: true,
+              exists: true,
+            },
+            hostShares: buildHostSharesWithStatus(),
+          });
+          return;
+        }
+
+        const existing = state.hostShares.find(
+          (s) =>
+            s.sourceKind === 'remote-agent' &&
+            (s.machineName || s.addedByDevice || '').trim().toLowerCase() === machineKey &&
+            normalizeShareRootKey(s.rootPath) === targetKey
+        );
+        if (existing) {
+          if (customLabel && customLabel.trim()) {
+            existing.label = customLabel.trim().slice(0, 80);
+            saveState(state);
+            const list = buildHostSharesWithStatus();
+            broadcast({ type: 'host-shares:updated', hostShares: list });
+          }
+          res.status(200).json({
+            share: {
+              ...existing,
+              agentClientId: agent.clientId,
+              exists: true,
+            },
+            hostShares: buildHostSharesWithStatus(),
+          });
+          return;
+        }
+
+        const derivedName =
+          canonicalRoot.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ||
+          canonicalRoot;
+        const cleanLabel = (
+          customLabel && customLabel.trim() ? customLabel.trim() : derivedName
+        ).slice(0, 80);
+
+        const remoteShare: HostShare = {
+          id: crypto.randomUUID(),
+          label: cleanLabel,
+          rootPath: canonicalRoot,
+          addedByDevice: deviceName,
+          createdAt: new Date().toISOString(),
+          exists: true,
+          sourceKind: 'remote-agent',
+          machineName,
+          agentClientId: agent.clientId,
+        };
+
+        state.hostShares.unshift(remoteShare);
+        saveState(state);
+        const list = buildHostSharesWithStatus();
+        broadcast({ type: 'host-shares:updated', hostShares: list });
+        res.status(201).json({ share: remoteShare, hostShares: list });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : `Could not share folder from ${agent.deviceName}.`,
+        });
+      }
+      return;
+    }
+
     try {
       const share = await createHostShareRecord(folderPath, customLabel, deviceName);
-      const existing = state.hostShares.find((s) => s.rootPath === share.rootPath);
+      const existing = state.hostShares.find(
+        (s) =>
+          s.sourceKind !== 'remote-agent' &&
+          normalizeShareRootKey(s.rootPath) === normalizeShareRootKey(share.rootPath)
+      );
       if (existing) {
         if (customLabel && customLabel.trim()) {
           existing.label = customLabel.trim().slice(0, 80);
@@ -1152,12 +1588,19 @@ async function startServer(): Promise<void> {
   });
 
   app.delete('/api/host-shares/:id', requireAuth, requireHostOrigin, (req, res) => {
-    const idx = state.hostShares.findIndex((s) => s.id === req.params.id);
-    if (idx < 0) {
-      res.status(404).json({ error: 'Shared host folder not found.' });
+    if (req.params.id.startsWith('agent-share:')) {
+      res.status(400).json({
+        error:
+          'This folder is shared automatically via --share on the Share PC agent. Stop or restart that agent without the --share flag to remove it.',
+      });
       return;
     }
-    // Unlink registry entry only — never delete files on the host disk
+    const idx = state.hostShares.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Shared folder not found.' });
+      return;
+    }
+    // Unlink registry entry only — never delete files on disk
     state.hostShares.splice(idx, 1);
     saveState(state);
     const list = buildHostSharesWithStatus();
@@ -1166,44 +1609,79 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/host-shares/:id/browse', requireAuth, async (req, res) => {
-    const share = state.hostShares.find((s) => s.id === req.params.id);
-    if (!share) {
-      res.status(404).json({ error: 'Shared host folder not found.' });
+    const found = findShareById(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: 'Shared folder not found.' });
       return;
     }
     const relPath = typeof req.query.path === 'string' ? req.query.path : '';
     try {
-      const result = await listHostShareContents(share, relPath);
+      if (found.share.sourceKind === 'remote-agent') {
+        if (!found.agent || found.agent.ws.readyState !== WebSocket.OPEN) {
+          res.status(503).json({
+            error: `Share PC "${found.share.machineName || 'workstation'}" is currently offline.`,
+          });
+          return;
+        }
+        const result = await sendBridgeRpc<HostShareBrowseResult>(found.agent, {
+          type: 'bridge:share_browse',
+          shareId: found.share.id,
+          label: found.share.label,
+          rootPath: found.share.rootPath,
+          createdAt: found.share.createdAt,
+          relativePath: relPath,
+        });
+        res.json(result);
+        return;
+      }
+
+      const result = await listHostShareContents(found.share, relPath);
       res.json(result);
     } catch (err) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'Could not browse host folder.',
+        error: err instanceof Error ? err.message : 'Could not browse shared folder.',
       });
     }
   });
 
   app.post('/api/host-shares/:id/download-ticket', requireAuth, async (req, res) => {
-    const share = state.hostShares.find((s) => s.id === req.params.id);
-    if (!share) {
-      res.status(404).json({ error: 'Shared host folder not found.' });
+    const found = findShareById(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: 'Shared folder not found.' });
       return;
     }
     const rawPath = typeof req.body?.path === 'string' ? req.body.path : '';
     try {
-      const { cleanRelativePath } = await resolveHostShareTarget(share, rawPath, 'file');
-      const ticket = issueHostFileTicket(share.id, cleanRelativePath);
+      if (found.share.sourceKind === 'remote-agent') {
+        if (!found.agent || found.agent.ws.readyState !== WebSocket.OPEN) {
+          res.status(503).json({
+            error: `Share PC "${found.share.machineName || 'workstation'}" is currently offline.`,
+          });
+          return;
+        }
+        const cleanRelativePath = normalizeRelativePath(rawPath);
+        if (!cleanRelativePath) {
+          throw new Error('Select a file inside the shared folder.');
+        }
+        const ticket = issueHostFileTicket(found.share.id, cleanRelativePath);
+        res.json({ ticket });
+        return;
+      }
+
+      const { cleanRelativePath } = await resolveHostShareTarget(found.share, rawPath, 'file');
+      const ticket = issueHostFileTicket(found.share.id, cleanRelativePath);
       res.json({ ticket });
     } catch (err) {
       res.status(400).json({
-        error: err instanceof Error ? err.message : 'Invalid host file selection.',
+        error: err instanceof Error ? err.message : 'Invalid file selection.',
       });
     }
   });
 
   app.get('/api/host-shares/:id/download', async (req, res) => {
-    const share = state.hostShares.find((s) => s.id === req.params.id);
-    if (!share) {
-      res.status(404).json({ error: 'Shared host folder not found.' });
+    const found = findShareById(req.params.id);
+    if (!found) {
+      res.status(404).json({ error: 'Shared folder not found.' });
       return;
     }
 
@@ -1219,15 +1697,67 @@ async function startServer(): Promise<void> {
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
     const authed =
       isRequestAuthenticated(req) ||
-      (ticket.length > 0 && consumeHostFileTicket(ticket, share.id, cleanRelPath));
+      (ticket.length > 0 && consumeHostFileTicket(ticket, found.share.id, cleanRelPath));
 
     if (!authed) {
-      res.status(401).json({ error: 'Unauthorized host file access.' });
+      res.status(401).json({ error: 'Unauthorized file access.' });
+      return;
+    }
+
+    if (found.share.sourceKind === 'remote-agent') {
+      if (!found.agent || found.agent.ws.readyState !== WebSocket.OPEN) {
+        res.status(503).json({
+          error: `Share PC "${found.share.machineName || 'workstation'}" is currently offline.`,
+        });
+        return;
+      }
+      const fileName = path.basename(cleanRelPath) || 'shared-file.bin';
+      const inline = req.query.inline === '1';
+      const encodedName = encodeURIComponent(fileName);
+      let handled = false;
+
+      requestRemoteFileStream(
+        found.agent,
+        found.share,
+        cleanRelPath,
+        (relayReq, relayRes) => {
+          if (handled) {
+            relayReq.resume();
+            relayRes.status(410).end();
+            return;
+          }
+          handled = true;
+          res.setHeader('Content-Type', guessMimeType(fileName));
+          res.setHeader(
+            'Content-Disposition',
+            `${inline ? 'inline' : 'attachment'}; filename="${fileName.replace(/"/g, '')}"; filename*=UTF-8''${encodedName}`
+          );
+          const contentLen = relayReq.headers['content-length'];
+          if (contentLen) res.setHeader('Content-Length', contentLen);
+
+          relayReq.on('error', () => {
+            if (!res.headersSent) res.status(502).end();
+            else res.destroy();
+            if (!relayRes.headersSent) relayRes.status(502).end();
+          });
+          relayReq.on('end', () => {
+            if (!relayRes.headersSent) relayRes.status(200).json({ ok: true });
+          });
+          relayReq.pipe(res);
+        },
+        (err) => {
+          if (handled) return;
+          handled = true;
+          if (!res.headersSent) {
+            res.status(404).json({ error: err.message || 'Remote file unavailable.' });
+          }
+        }
+      );
       return;
     }
 
     try {
-      const { targetReal } = await resolveHostShareTarget(share, cleanRelPath, 'file');
+      const { targetReal } = await resolveHostShareTarget(found.share, cleanRelPath, 'file');
       const fileName = path.basename(targetReal);
       const inline = req.query.inline === '1';
       const encodedName = encodeURIComponent(fileName);
@@ -1247,6 +1777,8 @@ async function startServer(): Promise<void> {
   // Printers endpoints
   app.post('/api/printers/rescan', requireAuth, async (_req, res) => {
     await refreshPrinters();
+    await syncRawGatewayListeners();
+    await syncMdnsServices();
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
     res.json({
@@ -1410,7 +1942,7 @@ async function startServer(): Promise<void> {
     res.json({ printer });
   });
 
-  app.delete('/api/printers/:id', requireAuth, (req, res) => {
+  app.delete('/api/printers/:id', requireAuth, async (req, res) => {
     const idx = state.networkPrinters.findIndex((p) => p.id === req.params.id);
     if (idx < 0) {
       res.status(404).json({ error: 'Printer not found or is auto-discovered.' });
@@ -1421,6 +1953,7 @@ async function startServer(): Promise<void> {
     rawGatewayManager.stop(key);
     delete state.printerGateways[key];
     saveState(state);
+    await syncMdnsServices();
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
     res.json({ printers });
@@ -1444,6 +1977,7 @@ async function startServer(): Promise<void> {
     if (typeof req.body?.rawEnabled === 'boolean') {
       cfg.rawEnabled = req.body.rawEnabled;
       if (cfg.rawEnabled) {
+        cfg.rawUserDisabled = false;
         const requestedPort = Number(req.body?.rawPort);
         if (Number.isInteger(requestedPort) && requestedPort >= 9101 && requestedPort <= 65535) {
           const conflict = Object.entries(state.printerGateways).find(
@@ -1459,11 +1993,14 @@ async function startServer(): Promise<void> {
         } else if (!cfg.rawPort) {
           cfg.rawPort = allocateNextRawPort();
         }
+      } else {
+        cfg.rawUserDisabled = true;
       }
     }
 
     saveState(state);
     await syncRawGatewayListeners();
+    await syncMdnsServices();
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
     const updated = printers.find((p) => p.id === printer.id);
@@ -2025,25 +2562,58 @@ async function startServer(): Promise<void> {
     let jobFileSize = 0;
     let filePath = '';
     let hostOrigin: { shareId: string; relativePath: string } | null = null;
+    let spoolName: string | undefined;
+    let cleanupLocalAfterDispatch = false;
 
     if (hostShareId && hostRelativePath) {
-      const share = state.hostShares.find((s) => s.id === hostShareId);
-      if (!share) {
-        res.status(404).json({ error: 'Shared host folder not found.' });
+      const found = findShareById(hostShareId);
+      if (!found) {
+        res.status(404).json({ error: 'Shared folder not found.' });
         return;
       }
-      try {
-        const resolved = await resolveHostShareTarget(share, hostRelativePath, 'file');
-        filePath = resolved.targetReal;
-        jobFileName = path.basename(resolved.targetReal);
-        jobFileSize = resolved.stat.size;
-        jobFileId = `host:${share.id}:${resolved.cleanRelativePath}`;
-        hostOrigin = { shareId: share.id, relativePath: resolved.cleanRelativePath };
-      } catch (err) {
-        res.status(404).json({
-          error: err instanceof Error ? err.message : 'Host file not found.',
-        });
-        return;
+
+      if (found.share.sourceKind === 'remote-agent') {
+        if (!found.agent || found.agent.ws.readyState !== WebSocket.OPEN) {
+          res.status(503).json({
+            error: `Share PC "${found.share.machineName || 'workstation'}" is currently offline.`,
+          });
+          return;
+        }
+        try {
+          const cleanRelPath = normalizeRelativePath(hostRelativePath);
+          const remoteName = path.basename(cleanRelPath) || 'print-file.bin';
+          const fetched = await fetchRemoteShareFileToSpool(
+            found.agent,
+            found.share,
+            cleanRelPath,
+            remoteName
+          );
+          filePath = fetched.filePath;
+          spoolName = fetched.spoolName;
+          jobFileName = remoteName;
+          jobFileSize = fetched.sizeBytes;
+          jobFileId = `host:${found.share.id}:${cleanRelPath}`;
+          cleanupLocalAfterDispatch = printer.sourceType !== 'remote-agent-driver';
+        } catch (err) {
+          res.status(404).json({
+            error: err instanceof Error ? err.message : 'Remote file could not be fetched for printing.',
+          });
+          return;
+        }
+      } else {
+        try {
+          const resolved = await resolveHostShareTarget(found.share, hostRelativePath, 'file');
+          filePath = resolved.targetReal;
+          jobFileName = path.basename(resolved.targetReal);
+          jobFileSize = resolved.stat.size;
+          jobFileId = `host:${found.share.id}:${resolved.cleanRelativePath}`;
+          hostOrigin = { shareId: found.share.id, relativePath: resolved.cleanRelativePath };
+        } catch (err) {
+          res.status(404).json({
+            error: err instanceof Error ? err.message : 'Host file not found.',
+          });
+          return;
+        }
       }
     } else {
       const file = state.files.find((f) => f.id === fileId);
@@ -2086,6 +2656,8 @@ async function startServer(): Promise<void> {
       duplex,
       colorMode,
       hostOrigin,
+      spoolName,
+      cleanupLocalAfterDispatch,
     });
 
     res.status(201).json({ job });
@@ -2336,7 +2908,39 @@ async function startServer(): Promise<void> {
   let httpServer: http.Server | null = null;
   let wss: WebSocketServer | null = null;
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
+  let printerScanInterval: ReturnType<typeof setInterval> | null = null;
   let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
+  let isRefreshingPrinters = false;
+
+  const computePrinterSignature = (printers: PrinterTarget[]): string =>
+    `${osSpoolerAvailable}|${osSpoolerMessage}|${printers
+      .map(
+        (p) =>
+          `${p.id}:${p.name}:${p.status}:${p.driverDetail || ''}:${Boolean(p.gateway?.rawEnabled)}:${p.gateway?.rawPort || ''}`
+      )
+      .join('|')}`;
+
+  let lastPrinterSignature = computePrinterSignature(buildAllPrinters());
+
+  const runPrinterAutoScan = async () => {
+    if (isRefreshingPrinters) return;
+    isRefreshingPrinters = true;
+    try {
+      await refreshPrinters();
+      await syncRawGatewayListeners();
+      await syncMdnsServices();
+      const printers = buildAllPrinters();
+      const nextSig = computePrinterSignature(printers);
+      if (nextSig !== lastPrinterSignature) {
+        lastPrinterSignature = nextSig;
+        broadcast({ type: 'printers:updated', printers });
+      }
+    } catch {
+      // ignore transient OS spooler scan errors
+    } finally {
+      isRefreshingPrinters = false;
+    }
+  };
 
   // System update routes (Host-only + GitHub connected + LAN PIN guarded when enabled)
   app.get('/api/system/update-status', requireAuth, requireHostOrigin, (_req, res) => {
@@ -2398,7 +3002,9 @@ async function startServer(): Promise<void> {
     void applyGitHubUpdate(
       broadcastUpdateStatus,
       async () => {
+        mdnsResponder.stop();
         if (heartbeatInterval) clearInterval(heartbeatInterval);
+        if (printerScanInterval) clearInterval(printerScanInterval);
         if (updateCheckInterval) clearInterval(updateCheckInterval);
         for (const s of sessions.values()) {
           try {
@@ -2501,6 +3107,33 @@ async function startServer(): Promise<void> {
       lastHeartbeatAt: now,
       isAlive: true,
       bridgedPrinters: [],
+      bridgedShares: [],
+      remoteBrowseEnabled: true,
+    };
+
+    const parseAgentShares = (rawList: unknown, machineName: string): HostShare[] => {
+      if (!Array.isArray(rawList)) return [];
+      const out: HostShare[] = [];
+      for (const item of rawList as AgentShareSpec[]) {
+        if (!item || typeof item.id !== 'string' || typeof item.rootPath !== 'string') continue;
+        out.push({
+          id: item.id.slice(0, 80),
+          label:
+            typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim().slice(0, 80)
+              : path.basename(item.rootPath) || item.rootPath,
+          rootPath: item.rootPath,
+          addedByDevice: machineName,
+          createdAt:
+            typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+          exists: item.exists !== false,
+          sourceKind: 'remote-agent',
+          machineName,
+          agentClientId: clientId,
+          managedByAgent: true,
+        });
+      }
+      return out;
     };
 
     sessions.set(clientId, session);
@@ -2589,6 +3222,7 @@ async function startServer(): Promise<void> {
           typeof parsed.osLabel === 'string' && parsed.osLabel.trim()
             ? parsed.osLabel.trim().slice(0, 32)
             : 'Print Bridge';
+        session.remoteBrowseEnabled = parsed.remoteBrowseEnabled !== false;
 
         const incoming = Array.isArray(parsed.printers)
           ? (parsed.printers as AgentPrinterSpec[])
@@ -2606,8 +3240,13 @@ async function startServer(): Promise<void> {
           capabilities: { duplex: true, color: true, maxCopies: 99 },
         }));
 
+        session.bridgedShares = parseAgentShares(parsed.shares, session.deviceName);
+
+        await syncRawGatewayListeners();
+        await syncMdnsServices();
         broadcast({ type: 'devices:updated', devices: buildConnectedDevices() });
         broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
+        broadcast({ type: 'host-shares:updated', hostShares: buildHostSharesWithStatus() });
         return;
       }
 
@@ -2653,7 +3292,57 @@ async function startServer(): Promise<void> {
           isDefault: Boolean(p.isDefault),
           capabilities: { duplex: true, color: true, maxCopies: 99 },
         }));
+        await syncRawGatewayListeners();
+        await syncMdnsServices();
         broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
+        return;
+      }
+
+      if (msgType === 'bridge:shares' && session.kind === 'print-bridge') {
+        session.remoteBrowseEnabled = parsed.remoteBrowseEnabled !== false;
+        session.bridgedShares = parseAgentShares(parsed.shares, session.deviceName);
+        broadcast({ type: 'host-shares:updated', hostShares: buildHostSharesWithStatus() });
+        return;
+      }
+
+      if (
+        (msgType === 'bridge:fs_browse_result' || msgType === 'bridge:share_browse_result') &&
+        session.kind === 'print-bridge'
+      ) {
+        const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
+        const pending = pendingBridgeRpc.get(requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingBridgeRpc.delete(requestId);
+          if (parsed.ok) {
+            pending.resolve(parsed.data);
+          } else {
+            pending.reject(
+              new Error(
+                typeof parsed.error === 'string'
+                  ? parsed.error
+                  : 'Remote workstation request failed.'
+              )
+            );
+          }
+        }
+        return;
+      }
+
+      if (msgType === 'bridge:share_fetch_error' && session.kind === 'print-bridge') {
+        const requestId = typeof parsed.requestId === 'string' ? parsed.requestId : '';
+        const pending = pendingFileRelays.get(requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingFileRelays.delete(requestId);
+          pending.onError(
+            new Error(
+              typeof parsed.error === 'string'
+                ? parsed.error
+                : 'Remote workstation failed to read shared file.'
+            )
+          );
+        }
         return;
       }
 
@@ -2678,7 +3367,9 @@ async function startServer(): Promise<void> {
       if (session.authenticated) {
         broadcast({ type: 'devices:updated', devices: buildConnectedDevices() });
         if (wasBridge) {
+          void syncMdnsServices();
           broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
+          broadcast({ type: 'host-shares:updated', hostShares: buildHostSharesWithStatus() });
         }
       }
     });
@@ -2707,6 +3398,11 @@ async function startServer(): Promise<void> {
     }
   }, 15_000);
 
+  // Automatic 15s OS printer rescan & live LAN broadcast
+  printerScanInterval = setInterval(() => {
+    void runPrinterAutoScan();
+  }, 15_000);
+
   // Automatic periodic GitHub update check (5s after boot, then every 15 minutes)
   const initialUpdateTimer = setTimeout(() => {
     void checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
@@ -2717,7 +3413,9 @@ async function startServer(): Promise<void> {
 
   httpServer.on('close', () => {
     rawGatewayManager.stopAll();
+    mdnsResponder.stop();
     if (heartbeatInterval) clearInterval(heartbeatInterval);
+    if (printerScanInterval) clearInterval(printerScanInterval);
     clearTimeout(initialUpdateTimer);
     if (updateCheckInterval) clearInterval(updateCheckInterval);
   });

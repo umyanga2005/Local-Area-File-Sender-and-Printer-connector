@@ -108,6 +108,7 @@ export interface SecurityStatus {
   ownerName: string;
   hostDisplayName: string;
   maxFileSizeMb: number;
+  autoSharePrinters?: boolean;
 }
 
 export type UpdateState =
@@ -182,6 +183,10 @@ export interface HostShare {
   addedByDevice: string;
   createdAt: string;
   exists?: boolean;
+  sourceKind?: 'host' | 'remote-agent';
+  machineName?: string;
+  agentClientId?: string;
+  managedByAgent?: boolean;
 }
 
 export interface HostFolderEntry {
@@ -232,6 +237,8 @@ export interface WorkspaceSnapshot {
   ownerName: string;
   security: SecurityStatus;
   updateStatus?: AppUpdateStatus;
+  mdnsActive?: boolean;
+  mdnsHostname?: string;
 }
 
 export type WsClientMessage =

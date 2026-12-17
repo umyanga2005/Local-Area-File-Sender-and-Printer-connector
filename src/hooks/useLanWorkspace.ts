@@ -853,23 +853,34 @@ export function useLanWorkspace() {
   );
 
   const browseHostFilesystem = useCallback(
-    async (dirPath?: string): Promise<HostFsPickerResult> => {
-      const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : '';
+    async (dirPath?: string, agentId?: string): Promise<HostFsPickerResult> => {
+      const params = new URLSearchParams();
+      if (dirPath) params.set('path', dirPath);
+      if (agentId) params.set('agentId', agentId);
+      const qs = params.toString() ? `?${params.toString()}` : '';
       const res = await fetch(`/api/host-fs/browse${qs}`, {
         headers: authHeaders(),
       });
       const data = await readJsonSafe<HostFsPickerResult & { error?: string }>(
         res,
-        'Could not browse host folder.'
+        'Could not browse folder.'
       );
-      if (!res.ok) throw new Error(data.error || 'Could not browse host folder.');
+      if (!res.ok) throw new Error(data.error || 'Could not browse folder.');
       return data;
     },
     [authHeaders]
   );
 
   const linkHostShare = useCallback(
-    async (folderPath: string, label?: string): Promise<HostShare> => {
+    async (
+      folderPath: string,
+      label?: string,
+      target?: {
+        sourceKind: 'host' | 'remote-agent';
+        agentClientId?: string;
+        machineName?: string;
+      }
+    ): Promise<HostShare> => {
       const res = await fetch('/api/host-shares', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
@@ -877,15 +888,18 @@ export function useLanWorkspace() {
           path: folderPath,
           label,
           deviceName: deviceNameRef.current,
+          sourceKind: target?.sourceKind || 'host',
+          agentClientId: target?.agentClientId,
+          machineName: target?.machineName,
         }),
       });
       const data = await readJsonSafe<{
         share?: HostShare;
         hostShares?: HostShare[];
         error?: string;
-      }>(res, 'Could not link host folder.');
+      }>(res, 'Could not link folder.');
       if (!res.ok || !data.share) {
-        throw new Error(data.error || 'Could not link host folder.');
+        throw new Error(data.error || 'Could not link folder.');
       }
       if (data.hostShares) {
         setSnapshot((prev) =>
@@ -1189,6 +1203,37 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const toggleAutoSharePrinters = useCallback(
+    async (enabled: boolean) => {
+      const res = await fetch('/api/security/auto-share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ enabled }),
+      });
+      const data = await readJsonSafe<{
+        security?: SecurityStatus;
+        printers?: PrinterTarget[];
+        mdnsActive?: boolean;
+        mdnsHostname?: string;
+        error?: string;
+      }>(res, 'Could not update auto-share setting.');
+      if (!res.ok) throw new Error(data.error || 'Could not update auto-share setting.');
+      if (data.security) setSecurity(data.security);
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              security: data.security || prev.security,
+              printers: data.printers || prev.printers,
+              mdnsActive: data.mdnsActive ?? prev.mdnsActive,
+              mdnsHostname: data.mdnsHostname ?? prev.mdnsHostname,
+            }
+          : prev
+      );
+    },
+    [authHeaders]
+  );
+
   const checkForUpdates = useCallback(async () => {
     const res = await fetch('/api/system/check-update', {
       method: 'POST',
@@ -1280,6 +1325,7 @@ export function useLanWorkspace() {
     downloadAndroidApk,
     updatePinConfig,
     updateWorkspaceSettings,
+    toggleAutoSharePrinters,
     checkForUpdates,
     saveGitHubToken,
     applyUpdate,

@@ -83,6 +83,7 @@ export default function App() {
     downloadAndroidApk,
     updatePinConfig,
     updateWorkspaceSettings,
+    toggleAutoSharePrinters,
     checkForUpdates,
     saveGitHubToken,
     applyUpdate,
@@ -684,6 +685,7 @@ export default function App() {
             <FilesView
               files={files}
               hostShares={hostShares}
+              devices={devices}
               hostHostname={hostDisplayName}
               isHostClient={isHostClient}
               uploads={uploads}
@@ -716,11 +718,16 @@ export default function App() {
               devices={devices}
               hostPlatform={snapshot?.hostPlatform}
               hostHostname={snapshot?.hostHostname}
+              isHostClient={isHostClient}
+              autoSharePrinters={security?.autoSharePrinters ?? true}
+              mdnsActive={snapshot?.mdnsActive}
+              mdnsHostname={snapshot?.mdnsHostname}
               osSpoolerAvailable={snapshot?.osSpoolerAvailable ?? false}
               osSpoolerMessage={snapshot?.osSpoolerMessage ?? 'Checking local spooler...'}
               networkInterfaces={networkInterfaces}
               pinRequired={security?.pinRequired ?? false}
               onRescan={rescanPrinters}
+              onToggleAutoShare={toggleAutoSharePrinters}
               onAddPrinter={addNetworkPrinter}
               onProbePrinter={probePrinter}
               onDeletePrinter={deletePrinter}

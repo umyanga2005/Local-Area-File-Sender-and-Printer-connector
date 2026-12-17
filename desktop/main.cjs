@@ -12,26 +12,105 @@ const {
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 
 const PORT = Number(process.env.PORT) || 3000;
 const APP_URL = `http://127.0.0.1:${PORT}`;
+const startHidden = process.argv.includes('--hidden');
 
 let mainWindow = null;
 let tray = null;
 let serverProcess = null;
 let isQuitting = false;
 let spawnOwnedServer = false;
+let desktopPrefs = { autoStartAtLogin: true };
+
+function getPrefsPath() {
+  return path.join(app.getPath('userData'), 'desktop-prefs.json');
+}
+
+function loadDesktopPrefs() {
+  const prefsPath = getPrefsPath();
+  try {
+    if (fs.existsSync(prefsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(prefsPath, 'utf8'));
+      return {
+        autoStartAtLogin:
+          typeof parsed.autoStartAtLogin === 'boolean' ? parsed.autoStartAtLogin : true,
+      };
+    }
+  } catch {
+    // fall back to default
+  }
+  const initial = { autoStartAtLogin: true };
+  saveDesktopPrefs(initial);
+  return initial;
+}
+
+function saveDesktopPrefs(prefs) {
+  try {
+    const userDataDir = app.getPath('userData');
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.writeFileSync(getPrefsPath(), JSON.stringify(prefs, null, 2), 'utf8');
+  } catch {
+    // ignore disk preference write errors
+  }
+}
+
+function applyAutoStart(enabled) {
+  try {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(enabled),
+        openAsHidden: true,
+        path: process.execPath,
+        args: ['--hidden'],
+      });
+      return;
+    }
+
+    if (process.platform === 'linux') {
+      const autostartDir = path.join(os.homedir(), '.config', 'autostart');
+      const desktopFile = path.join(autostartDir, 'dragongroup-localbridge-lan.desktop');
+      if (enabled) {
+        fs.mkdirSync(autostartDir, { recursive: true });
+        const execTarget = process.env.APPIMAGE || process.execPath;
+        const entry = [
+          '[Desktop Entry]',
+          'Type=Application',
+          'Version=1.0',
+          'Name=DragonGroup LocalBridge LAN',
+          'Comment=Background LAN File Sharing & Printer Host',
+          `Exec="${execTarget}" --hidden`,
+          'Terminal=false',
+          'X-GNOME-Autostart-enabled=true',
+          '',
+        ].join('\n');
+        fs.writeFileSync(desktopFile, entry, 'utf8');
+      } else if (fs.existsSync(desktopFile)) {
+        fs.unlinkSync(desktopFile);
+      }
+    }
+  } catch {
+    // Non-fatal if OS restricts autostart registration
+  }
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine) => {
+    if (Array.isArray(commandLine) && commandLine.includes('--hidden')) {
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
+    } else {
+      createMainWindow();
     }
   });
 }
@@ -163,6 +242,17 @@ function createTray() {
     },
     { type: 'separator' },
     {
+      label: 'Launch at Login (Background Host)',
+      type: 'checkbox',
+      checked: desktopPrefs.autoStartAtLogin,
+      click: (menuItem) => {
+        desktopPrefs.autoStartAtLogin = Boolean(menuItem.checked);
+        saveDesktopPrefs(desktopPrefs);
+        applyAutoStart(desktopPrefs.autoStartAtLogin);
+      },
+    },
+    { type: 'separator' },
+    {
       label: 'Quit DragonGroup LocalBridge LAN',
       click: () => {
         isQuitting = true;
@@ -227,6 +317,9 @@ function createMainWindow() {
 
 app.whenReady().then(async () => {
   try {
+    desktopPrefs = loadDesktopPrefs();
+    applyAutoStart(desktopPrefs.autoStartAtLogin);
+
     const ready = await startBackendIfNeeded();
     if (!ready) {
       dialog.showErrorBox(
@@ -239,7 +332,9 @@ app.whenReady().then(async () => {
     }
 
     createTray();
-    createMainWindow();
+    if (!startHidden || !tray) {
+      createMainWindow();
+    }
 
     app.on('activate', () => {
       if (mainWindow) {

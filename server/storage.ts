@@ -16,12 +16,14 @@ export interface PersistedSecurityConfig {
   hostDisplayName: string;
   maxFileSizeMb: number;
   githubToken?: string;
+  autoSharePrinters: boolean;
 }
 
 export interface PrinterGatewayConfig {
   token: string;
   rawEnabled: boolean;
   rawPort?: number;
+  rawUserDisabled?: boolean;
 }
 
 export interface PersistedState {
@@ -255,6 +257,7 @@ export function loadState(defaultHostName: string): PersistedState {
       pinHash: '',
       hostDisplayName: defaultHostName,
       maxFileSizeMb: 10240,
+      autoSharePrinters: true,
     },
   };
 
@@ -274,13 +277,23 @@ export function loadState(defaultHostName: string): PersistedState {
       }
     });
 
-    const validHostShares = (Array.isArray(parsed.hostShares) ? parsed.hostShares : []).filter(
-      (s) =>
-        s &&
-        typeof s.id === 'string' &&
-        typeof s.label === 'string' &&
-        typeof s.rootPath === 'string'
-    );
+    const validHostShares = (Array.isArray(parsed.hostShares) ? parsed.hostShares : [])
+      .filter(
+        (s) =>
+          s &&
+          typeof s.id === 'string' &&
+          typeof s.label === 'string' &&
+          typeof s.rootPath === 'string'
+      )
+      .map((s) => ({
+        ...s,
+        sourceKind:
+          s.sourceKind === 'remote-agent' ? ('remote-agent' as const) : ('host' as const),
+        machineName:
+          typeof s.machineName === 'string' && s.machineName.trim()
+            ? s.machineName.trim()
+            : undefined,
+      }));
 
     const loadedLimit = parsed.security?.maxFileSizeMb;
     const normalizedLimit =
@@ -305,6 +318,7 @@ export function loadState(defaultHostName: string): PersistedState {
               typeof v.rawPort === 'number' && v.rawPort >= 9101 && v.rawPort <= 65535
                 ? Math.round(v.rawPort)
                 : undefined,
+            rawUserDisabled: Boolean(v.rawUserDisabled),
           };
         }
       }
@@ -335,6 +349,10 @@ export function loadState(defaultHostName: string): PersistedState {
           parsed.security.githubToken.trim().length > 0
             ? parsed.security.githubToken.trim()
             : undefined,
+        autoSharePrinters:
+          typeof parsed.security?.autoSharePrinters === 'boolean'
+            ? parsed.security.autoSharePrinters
+            : true,
       },
     };
   } catch {
