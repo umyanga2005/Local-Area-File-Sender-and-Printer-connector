@@ -28,6 +28,7 @@ import {
   generateWindowsAgentSetupScript,
 } from './server/agentTemplate.ts';
 import { MdnsServiceResponder } from './server/mdns.ts';
+import { startPodCloudBridge, type PodCloudBridgeHandle } from './server/podCloudBridge.ts';
 import {
   buildStaticIpScript,
   computeFixedIpStatus,
@@ -554,6 +555,8 @@ function safeWsSend(ws: WebSocket, encoded: string): void {
   }
 }
 
+let podCloudBridge: PodCloudBridgeHandle | null = null;
+
 function broadcast(msg: WsServerMessage): void {
   const hostOnly = msg.type === 'devices:updated' || msg.type === 'update:status';
   const encoded = JSON.stringify(msg);
@@ -561,6 +564,9 @@ function broadcast(msg: WsServerMessage): void {
     if (!s.authenticated) continue;
     if (hostOnly && !s.isHostClient) continue;
     safeWsSend(s.ws, encoded);
+  }
+  if (msg.type === 'printers:updated' || msg.type === 'devices:updated') {
+    podCloudBridge?.syncPrinters();
   }
 }
 
@@ -4369,6 +4375,46 @@ async function startServer(): Promise<void> {
         : undefined;
     startAllInterfacesFallback(warn);
   }
+
+  // Start outbound POD Cloud Print Bridge so Embroidery Windows PC #2 & Apple iPad
+  // can discover and silently print 4"x3" / 80mm barcode bills to any LocalBridge printer.
+  podCloudBridge = startPodCloudBridge({
+    getLanUrl: () => {
+      const pinned = state.security.fixedLocalIp?.trim();
+      const ip = pinned && net.isIPv4(pinned)
+        ? pinned
+        : getLanInterfaceCandidatesSync(pinned)[0]?.address || '192.168.1.250';
+      return `http://${ip}:${PORT}`;
+    },
+    getPrinters: () => buildAllPrinters(),
+    resolveSpoolPath: (spoolName) => resolveSpoolPath(spoolName),
+    dispatchBarcodePdf: ({
+      printer,
+      filePath,
+      spoolName,
+      fileName,
+      fileSizeBytes,
+      copies,
+      orientation,
+      submittedBy,
+    }) => {
+      enqueueAndDispatchPrintJob({
+        printer,
+        filePath,
+        jobFileId: `pod-barcode:${spoolName}`,
+        jobFileName: fileName,
+        jobFileSize: fileSizeBytes,
+        submittedBy,
+        copies,
+        orientation,
+        duplex: 'simplex',
+        colorMode: 'monochrome',
+        hostOrigin: null,
+        spoolName,
+        cleanupLocalAfterDispatch: printer.sourceType !== 'remote-agent-driver',
+      });
+    },
+  });
 }
 
 process.on('uncaughtException', (err) => {
