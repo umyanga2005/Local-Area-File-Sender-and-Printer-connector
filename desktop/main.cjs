@@ -363,6 +363,69 @@ function forceKillPidSafely(pid) {
   }
 }
 
+const FATAL_STARTUP_ERROR_RE =
+  /(ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_UNKNOWN_FILE_EXTENSION|Cannot find module|Cannot find package|SyntaxError:|Bundled server entry missing)/i;
+
+function getServerLogPath() {
+  return path.join(USER_DATA_DIR, 'server.log');
+}
+
+function readCurrentRunServerLog(offset = lastServerLogOffset) {
+  try {
+    const logPath = getServerLogPath();
+    if (!fs.existsSync(logPath)) return '';
+    const stat = fs.statSync(logPath);
+    if (stat.size <= 0) return '';
+    const safeStart = offset >= 0 && offset < stat.size ? offset : Math.max(0, stat.size - 8192);
+    const length = Math.min(16384, stat.size - safeStart);
+    if (length <= 0) return '';
+    const fd = fs.openSync(logPath, 'r');
+    try {
+      const buf = Buffer.alloc(length);
+      fs.readSync(fd, buf, 0, length, safeStart);
+      return buf.toString('utf8').trim();
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+function analyzeServerStartupFailure(explicitError) {
+  const explicitMsg =
+    explicitError instanceof Error
+      ? explicitError.message
+      : typeof explicitError === 'string'
+        ? explicitError
+        : '';
+  const runOutput = readCurrentRunServerLog(lastServerLogOffset);
+  const combined = [explicitMsg, runOutput].filter(Boolean).join('\n').trim();
+  const isFatal = FATAL_STARTUP_ERROR_RE.test(combined);
+
+  let summary = '';
+  if (explicitMsg) {
+    summary = explicitMsg;
+  } else if (runOutput) {
+    const lines = runOutput
+      .split(/\r?\n/)
+      .map((l) => l.trimEnd())
+      .filter((l) => l.trim().length > 0);
+    const errorIdx = lines.findIndex((l) =>
+      /(ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_UNKNOWN_FILE_EXTENSION|Cannot find module|Cannot find package|SyntaxError:|TypeError:|ReferenceError:|Error:|EADDRINUSE)/i.test(
+        l
+      )
+    );
+    if (errorIdx >= 0) {
+      summary = lines.slice(errorIdx, errorIdx + 8).join('\n');
+    } else {
+      summary = lines.slice(-10).join('\n');
+    }
+  }
+
+  return { isFatal, summary, runOutput };
+}
+
 checkAndPrepareDirtyShutdownRecovery();
 
 function resolveInitialPort() {
@@ -388,6 +451,8 @@ let mainWindow = null;
 let tray = null;
 let serverProcess = null;
 let serverExitCode = null;
+let lastServerLogOffset = 0;
+let backendReadyInCurrentRun = false;
 let isQuitting = false;
 let spawnOwnedServer = false;
 let backendRestartInProgress = false;
@@ -822,7 +887,7 @@ async function startBackendIfNeeded() {
   }
 
   fs.mkdirSync(USER_DATA_DIR, { recursive: true });
-  const logFile = path.join(USER_DATA_DIR, 'server.log');
+  const logFile = getServerLogPath();
   try {
     if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) {
       const bak = `${logFile}.1`;
@@ -831,6 +896,11 @@ async function startBackendIfNeeded() {
     }
   } catch {
     // ignore log rotation errors
+  }
+  try {
+    lastServerLogOffset = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0;
+  } catch {
+    lastServerLogOffset = 0;
   }
   const logFd = fs.openSync(logFile, 'a');
 
@@ -858,6 +928,7 @@ async function startBackendIfNeeded() {
 
   spawnOwnedServer = true;
   serverExitCode = null;
+  backendReadyInCurrentRun = false;
   const spawnedChild = spawn(process.execPath, [serverEntry], {
     cwd: resourcesRoot,
     env: childEnv,
@@ -888,8 +959,22 @@ async function startBackendIfNeeded() {
       return;
     }
 
-    // Unexpected crash or termination while not quitting -> self-heal & restart silently
+    // Do not trigger futile background cache repair while initial startup is inspecting the error
+    if (!backendReadyInCurrentRun) {
+      appendMainLog(
+        'WARN',
+        `Backend exited during startup (code=${code}, signal=${signal || 'none'}).`
+      );
+      return;
+    }
+
+    // Unexpected crash or termination after running healthy -> self-heal & restart silently
     if (!isQuitting && !backendRestartInProgress) {
+      const analysis = analyzeServerStartupFailure();
+      if (analysis.isFatal) {
+        appendMainLog('ERROR', `Fatal backend error detected; skipping auto-repair:\n${analysis.summary}`);
+        return;
+      }
       appendMainLog('WARN', `Backend exited unexpectedly (code=${code}, signal=${signal || 'none'}).`);
       void restartBackendWithSelfRepair(`unexpected-exit-${code}`);
     }
@@ -897,6 +982,7 @@ async function startBackendIfNeeded() {
 
   const healthy = await waitForBackend();
   if (healthy) {
+    backendReadyInCurrentRun = true;
     consecutiveHealthFailures = 0;
   }
   return healthy;
@@ -1164,7 +1250,25 @@ app.whenReady().then(async () => {
 
     let ready = await startBackendIfNeeded();
     if (!ready) {
-      appendMainLog('WARN', 'Initial backend startup check timed out; running silent cache & backup repair retry.');
+      const initialFailure = analyzeServerStartupFailure();
+      if (initialFailure.isFatal) {
+        appendMainLog(
+          'ERROR',
+          `Fatal server startup error detected; skipping cache/backup repair and GPU relaunch:\n${initialFailure.summary}`
+        );
+        dialog.showErrorBox(
+          'DragonGroup LocalBridge LAN — Fatal Server Error',
+          `The bundled local server failed to start due to an unrecoverable error (cache repair was skipped).\n\n${initialFailure.summary || 'See server.log for details.'}\n\nLogs:\n${USER_DATA_DIR}`
+        );
+        performGracefulShutdown();
+        app.quit();
+        return;
+      }
+
+      appendMainLog(
+        'WARN',
+        'Initial backend startup check timed out; running silent cache & backup repair retry.'
+      );
       repairVolatileCaches(true);
       repairStateFromBackupIfCorrupt();
       await new Promise((r) => setTimeout(r, 2000));
@@ -1172,28 +1276,25 @@ app.whenReady().then(async () => {
     }
 
     if (!ready) {
-      const crashes = recordCrashEvent();
-      if (crashes <= 1) {
-        clearSessionMarker();
-        const baseArgs = process.argv.slice(1).filter((a) => a !== '--safe-gpu');
-        app.relaunch({ args: [...baseArgs, '--safe-gpu'] });
-        isQuitting = true;
-        app.quit();
-        return;
-      }
-      let logTail = '';
-      try {
-        const logPath = path.join(USER_DATA_DIR, 'server.log');
-        if (fs.existsSync(logPath)) {
-          const text = fs.readFileSync(logPath, 'utf8').trim();
-          logTail = text.split(/\r?\n/).slice(-8).join('\n');
+      const failure = analyzeServerStartupFailure();
+      if (!failure.isFatal) {
+        const crashes = recordCrashEvent();
+        if (crashes <= 1) {
+          clearSessionMarker();
+          const baseArgs = process.argv.slice(1).filter((a) => a !== '--safe-gpu');
+          app.relaunch({ args: [...baseArgs, '--safe-gpu'] });
+          isQuitting = true;
+          app.quit();
+          return;
         }
-      } catch {
-        // ignore log read failure
       }
       dialog.showErrorBox(
-        'DragonGroup LocalBridge LAN',
-        `The local server did not respond on port ${PORT} after automatic repair. Check logs inside:\n${USER_DATA_DIR}${logTail ? `\n\nRecent log:\n${logTail}` : ''}`
+        failure.isFatal
+          ? 'DragonGroup LocalBridge LAN — Fatal Server Error'
+          : 'DragonGroup LocalBridge LAN',
+        failure.isFatal
+          ? `The bundled local server failed to start (cache repair was skipped).\n\n${failure.summary || 'See server.log for details.'}\n\nLogs:\n${USER_DATA_DIR}`
+          : `The local server did not respond on port ${PORT} after automatic repair. Check logs inside:\n${USER_DATA_DIR}${failure.summary ? `\n\nError details:\n${failure.summary}` : ''}`
       );
       performGracefulShutdown();
       app.quit();

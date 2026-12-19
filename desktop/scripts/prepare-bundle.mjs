@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { builtinModules } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -82,23 +83,55 @@ fs.rmSync(appBundleDir, { recursive: true, force: true });
 fs.mkdirSync(appBundleDir, { recursive: true });
 fs.mkdirSync(buildResourcesDir, { recursive: true });
 
-console.log('3. Bundling server.ts -> app-bundle/server.mjs...');
+console.log('3. Bundling server.ts + all runtime dependencies -> app-bundle/server.mjs...');
 const esbuildEntry = path.join(repoRoot, 'node_modules', 'esbuild', 'lib', 'main.js');
 if (!fs.existsSync(esbuildEntry)) {
   throw new Error('esbuild missing in root node_modules. Run npm install in repo root first.');
 }
 const esbuild = await import(pathToFileURL(esbuildEntry).href);
+const serverBundlePath = path.join(appBundleDir, 'server.mjs');
 await esbuild.build({
   entryPoints: [path.join(repoRoot, 'server.ts')],
   bundle: true,
   platform: 'node',
   target: 'node20',
   format: 'esm',
-  packages: 'external',
-  outfile: path.join(appBundleDir, 'server.mjs'),
+  external: ['vite', 'fsevents'],
+  banner: {
+    js: [
+      "import { createRequire as __lbCreateRequire } from 'node:module';",
+      "import { fileURLToPath as __lbFileURLToPath } from 'node:url';",
+      "import { dirname as __lbDirname } from 'node:path';",
+      'const require = __lbCreateRequire(import.meta.url);',
+      'const __filename = __lbFileURLToPath(import.meta.url);',
+      'const __dirname = __lbDirname(__filename);',
+    ].join('\n'),
+  },
+  outfile: serverBundlePath,
 });
 
-console.log('4. Copying web UI, installers, documentation, and Flutter bundle...');
+console.log('4. Verifying self-contained server.mjs imports...');
+const bundledCode = fs.readFileSync(serverBundlePath, 'utf8');
+const allowedBuiltins = new Set([
+  ...builtinModules,
+  ...builtinModules.map((m) => `node:${m}`),
+]);
+const allowedExternals = new Set(['vite', 'fsevents']);
+const unexpectedExternals = new Set();
+const staticImportRe = /^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm;
+for (const match of bundledCode.matchAll(staticImportRe)) {
+  const spec = match[1];
+  if (spec.startsWith('node:') || spec.startsWith('.') || spec.startsWith('/')) continue;
+  if (allowedBuiltins.has(spec) || allowedExternals.has(spec)) continue;
+  unexpectedExternals.add(spec);
+}
+if (unexpectedExternals.size > 0) {
+  throw new Error(
+    `Unbundled external import(s) found in server.mjs: ${Array.from(unexpectedExternals).join(', ')}`
+  );
+}
+
+console.log('5. Copying web UI, installers, pdfkit runtime data, documentation, and Flutter bundle...');
 copyDirRecursive(path.join(repoRoot, 'dist'), path.join(appBundleDir, 'dist'));
 copyDirRecursive(path.join(repoRoot, 'public'), path.join(appBundleDir, 'public'));
 copyDirRecursive(path.join(repoRoot, 'installers'), path.join(appBundleDir, 'installers'));
@@ -106,6 +139,18 @@ copyDirRecursive(path.join(repoRoot, 'flutter_app'), path.join(appBundleDir, 'fl
   'build',
   '.dart_tool',
 ]);
+const pdfkitDataDir = path.join(repoRoot, 'node_modules', 'pdfkit', 'js', 'data');
+if (fs.existsSync(pdfkitDataDir)) {
+  copyDirRecursive(pdfkitDataDir, path.join(appBundleDir, 'data'));
+} else {
+  throw new Error(`Missing required pdfkit runtime data directory: ${pdfkitDataDir}`);
+}
+const unicodeTrieSrc = path.join(repoRoot, 'node_modules', 'unicode-properties', 'data.trie');
+if (fs.existsSync(unicodeTrieSrc)) {
+  fs.copyFileSync(unicodeTrieSrc, path.join(appBundleDir, 'data.trie'));
+} else {
+  throw new Error(`Missing required unicode-properties runtime asset: ${unicodeTrieSrc}`);
+}
 
 for (const docFile of ['USER_GUIDE.md', 'USER_MANUAL.md', 'APPLE_AIRPRINT_GUIDE.md', 'README.md']) {
   const srcDoc = path.join(repoRoot, docFile);
@@ -129,32 +174,15 @@ if (fs.existsSync(agentReleaseDir)) {
 }
 
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-const runtimeNames = [
-  'bwip-js',
-  'dotenv',
-  'express',
-  'multer',
-  'pdfkit',
-  'qrcode',
-  'socket.io-client',
-  'ws',
-];
-const runtimeDeps = {};
-for (const name of runtimeNames) {
-  if (rootPkg.dependencies?.[name]) {
-    runtimeDeps[name] = rootPkg.dependencies[name];
-  }
-}
 
 fs.writeFileSync(
   path.join(appBundleDir, 'package.json'),
   JSON.stringify(
     {
       name: 'localbridge-server-runtime',
-      version: rootPkg.version || '1.2.2',
+      version: rootPkg.version || '1.2.3',
       private: true,
       type: 'module',
-      dependencies: runtimeDeps,
     },
     null,
     2
@@ -176,7 +204,7 @@ fs.writeFileSync(
   path.join(appBundleDir, 'build-meta.json'),
   JSON.stringify(
     {
-      version: rootPkg.version || '1.2.2',
+      version: rootPkg.version || '1.2.3',
       commitSha,
       builtAt: new Date().toISOString(),
     },
@@ -186,10 +214,9 @@ fs.writeFileSync(
   'utf8'
 );
 
-console.log('5. Installing production server dependencies inside app-bundle...');
-runCmd('npm', ['install', '--omit=dev', '--no-package-lock'], appBundleDir);
+console.log('6. Skipping nested npm install (all server dependencies are bundled into server.mjs).');
 
-console.log('6. Preparing desktop installer icons...');
+console.log('7. Preparing desktop installer icons...');
 const icon512 = path.join(repoRoot, 'public', 'pwa-512x512.png');
 const icon192 = path.join(repoRoot, 'public', 'pwa-192x192.png');
 if (fs.existsSync(icon512)) {
