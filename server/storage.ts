@@ -49,8 +49,10 @@ export const STAGING_DIR = path.resolve(DATA_ROOT, 'staging');
 export const SPOOL_DIR = path.resolve(DATA_ROOT, 'spool');
 export const UPDATES_DIR = path.resolve(DATA_ROOT, 'updates');
 const STATE_FILE = path.resolve(DATA_ROOT, 'state.json');
+const STATE_BACKUP_FILE = path.resolve(DATA_ROOT, 'state.json.bak');
 
 function ensureStorageDirs(): void {
+  fs.mkdirSync(DATA_ROOT, { recursive: true });
   fs.mkdirSync(VAULT_DIR, { recursive: true });
   fs.mkdirSync(STAGING_DIR, { recursive: true });
   fs.mkdirSync(SPOOL_DIR, { recursive: true });
@@ -97,6 +99,23 @@ export function resolveUpdateStagingPath(fileName: string): string {
 export function cleanupStaleStaging(maxAgeMs = 24 * 60 * 60 * 1000): void {
   ensureStorageDirs();
   const now = Date.now();
+  try {
+    for (const entry of fs.readdirSync(DATA_ROOT)) {
+      if (entry.startsWith('state.json.') && entry.endsWith('.tmp')) {
+        try {
+          const target = path.resolve(DATA_ROOT, entry);
+          const stat = fs.statSync(target);
+          if (now - stat.mtimeMs > 60_000) {
+            fs.unlinkSync(target);
+          }
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
   for (const entry of fs.readdirSync(STAGING_DIR)) {
     try {
       const target = resolveStagingPath(entry);
@@ -249,6 +268,129 @@ export async function computeSha256(filePath: string): Promise<string> {
   });
 }
 
+function tryReadParsedState(filePath: string): Partial<PersistedState> | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Partial<PersistedState>;
+  } catch {
+    return null;
+  }
+}
+
+function hydrateParsedState(
+  parsed: Partial<PersistedState>,
+  defaultHostName: string
+): PersistedState {
+  const validFiles = (Array.isArray(parsed.files) ? parsed.files : []).filter((f) => {
+    try {
+      return fs.existsSync(resolveVaultPath(f.storedName));
+    } catch {
+      return false;
+    }
+  });
+
+  const validHostShares = (Array.isArray(parsed.hostShares) ? parsed.hostShares : [])
+    .filter(
+      (s) =>
+        s &&
+        typeof s.id === 'string' &&
+        typeof s.label === 'string' &&
+        typeof s.rootPath === 'string'
+    )
+    .map((s) => ({
+      ...s,
+      sourceKind:
+        s.sourceKind === 'remote-agent' ? ('remote-agent' as const) : ('host' as const),
+      machineName:
+        typeof s.machineName === 'string' && s.machineName.trim()
+          ? s.machineName.trim()
+          : undefined,
+    }));
+
+  const loadedLimit = parsed.security?.maxFileSizeMb;
+  const normalizedLimit =
+    typeof loadedLimit === 'number' && loadedLimit >= 10
+      ? loadedLimit === 500
+        ? 10240
+        : Math.min(10240, loadedLimit)
+      : 10240;
+
+  const loadedGateways: Record<string, PrinterGatewayConfig> = {};
+  if (parsed.printerGateways && typeof parsed.printerGateways === 'object') {
+    for (const [k, v] of Object.entries(parsed.printerGateways)) {
+      if (v && typeof v.token === 'string' && v.token.length >= 16) {
+        loadedGateways[k] = {
+          token: v.token,
+          rawEnabled: Boolean(v.rawEnabled),
+          rawPort:
+            typeof v.rawPort === 'number' && v.rawPort >= 9101 && v.rawPort <= 65535
+              ? Math.round(v.rawPort)
+              : undefined,
+          rawUserDisabled: Boolean(v.rawUserDisabled),
+        };
+      }
+    }
+  }
+
+  return {
+    files: validFiles,
+    hostShares: validHostShares,
+    networkPrinters: Array.isArray(parsed.networkPrinters)
+      ? parsed.networkPrinters
+      : [],
+    printJobs: Array.isArray(parsed.printJobs)
+      ? parsed.printJobs.slice(0, 150)
+      : [],
+    printerGateways: loadedGateways,
+    security: {
+      pinEnabled: Boolean(parsed.security?.pinEnabled),
+      pinSalt: typeof parsed.security?.pinSalt === 'string' ? parsed.security.pinSalt : '',
+      pinHash: typeof parsed.security?.pinHash === 'string' ? parsed.security.pinHash : '',
+      hostDisplayName:
+        typeof parsed.security?.hostDisplayName === 'string' &&
+        parsed.security.hostDisplayName.trim().length > 0
+          ? parsed.security.hostDisplayName.trim()
+          : defaultHostName,
+      maxFileSizeMb: normalizedLimit,
+      githubToken:
+        typeof parsed.security?.githubToken === 'string' &&
+        parsed.security.githubToken.trim().length > 0
+          ? parsed.security.githubToken.trim()
+          : undefined,
+      autoSharePrinters:
+        typeof parsed.security?.autoSharePrinters === 'boolean'
+          ? parsed.security.autoSharePrinters
+          : true,
+      fixedLocalIp: (() => {
+        const explicitIp =
+          typeof parsed.security?.fixedLocalIp === 'string' &&
+          parsed.security.fixedLocalIp.trim().length > 0
+            ? parsed.security.fixedLocalIp.trim()
+            : undefined;
+        const mode = parsed.security?.fixedIpMode;
+        if (explicitIp) return explicitIp;
+        if (mode === 'auto') return undefined;
+        return DEFAULT_FIXED_LOCAL_IP;
+      })(),
+      fixedIpMode:
+        parsed.security?.fixedIpMode === 'auto'
+          ? ('auto' as const)
+          : ('pinned' as const),
+      fixedPort:
+        typeof parsed.security?.fixedPort === 'number' &&
+        parsed.security.fixedPort >= 1024 &&
+        parsed.security.fixedPort <= 65535
+          ? Math.round(parsed.security.fixedPort)
+          : undefined,
+      strictBindFixedIp: Boolean(parsed.security?.strictBindFixedIp),
+    },
+  };
+}
+
 export function loadState(defaultHostName: string): PersistedState {
   cleanupStaleStaging();
   const defaults: PersistedState = {
@@ -271,131 +413,69 @@ export function loadState(defaultHostName: string): PersistedState {
     },
   };
 
-  if (!fs.existsSync(STATE_FILE)) {
-    saveState(defaults);
-    return defaults;
-  }
-
-  try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    const validFiles = (Array.isArray(parsed.files) ? parsed.files : []).filter((f) => {
-      try {
-        return fs.existsSync(resolveVaultPath(f.storedName));
-      } catch {
-        return false;
-      }
-    });
-
-    const validHostShares = (Array.isArray(parsed.hostShares) ? parsed.hostShares : [])
-      .filter(
-        (s) =>
-          s &&
-          typeof s.id === 'string' &&
-          typeof s.label === 'string' &&
-          typeof s.rootPath === 'string'
-      )
-      .map((s) => ({
-        ...s,
-        sourceKind:
-          s.sourceKind === 'remote-agent' ? ('remote-agent' as const) : ('host' as const),
-        machineName:
-          typeof s.machineName === 'string' && s.machineName.trim()
-            ? s.machineName.trim()
-            : undefined,
-      }));
-
-    const loadedLimit = parsed.security?.maxFileSizeMb;
-    const normalizedLimit =
-      typeof loadedLimit === 'number' && loadedLimit >= 10
-        ? loadedLimit === 500
-          ? 10240
-          : Math.min(10240, loadedLimit)
-        : 10240;
-
-    const loadedGateways: Record<string, PrinterGatewayConfig> = {};
-    if (parsed.printerGateways && typeof parsed.printerGateways === 'object') {
-      for (const [k, v] of Object.entries(parsed.printerGateways)) {
-        if (
-          v &&
-          typeof v.token === 'string' &&
-          v.token.length >= 16
-        ) {
-          loadedGateways[k] = {
-            token: v.token,
-            rawEnabled: Boolean(v.rawEnabled),
-            rawPort:
-              typeof v.rawPort === 'number' && v.rawPort >= 9101 && v.rawPort <= 65535
-                ? Math.round(v.rawPort)
-                : undefined,
-            rawUserDisabled: Boolean(v.rawUserDisabled),
-          };
+  const primaryParsed = tryReadParsedState(STATE_FILE);
+  if (primaryParsed) {
+    try {
+      const hydrated = hydrateParsedState(primaryParsed, defaultHostName);
+      if (!fs.existsSync(STATE_BACKUP_FILE)) {
+        try {
+          fs.copyFileSync(STATE_FILE, STATE_BACKUP_FILE);
+        } catch {
+          // ignore initial backup copy failure
         }
       }
+      return hydrated;
+    } catch {
+      // fall through to backup recovery
     }
-
-    return {
-      files: validFiles,
-      hostShares: validHostShares,
-      networkPrinters: Array.isArray(parsed.networkPrinters)
-        ? parsed.networkPrinters
-        : [],
-      printJobs: Array.isArray(parsed.printJobs)
-        ? parsed.printJobs.slice(0, 150)
-        : [],
-      printerGateways: loadedGateways,
-      security: {
-        pinEnabled: Boolean(parsed.security?.pinEnabled),
-        pinSalt: typeof parsed.security?.pinSalt === 'string' ? parsed.security.pinSalt : '',
-        pinHash: typeof parsed.security?.pinHash === 'string' ? parsed.security.pinHash : '',
-        hostDisplayName:
-          typeof parsed.security?.hostDisplayName === 'string' &&
-          parsed.security.hostDisplayName.trim().length > 0
-            ? parsed.security.hostDisplayName.trim()
-            : defaultHostName,
-        maxFileSizeMb: normalizedLimit,
-        githubToken:
-          typeof parsed.security?.githubToken === 'string' &&
-          parsed.security.githubToken.trim().length > 0
-            ? parsed.security.githubToken.trim()
-            : undefined,
-        autoSharePrinters:
-          typeof parsed.security?.autoSharePrinters === 'boolean'
-            ? parsed.security.autoSharePrinters
-            : true,
-        fixedLocalIp: (() => {
-          const explicitIp =
-            typeof parsed.security?.fixedLocalIp === 'string' &&
-            parsed.security.fixedLocalIp.trim().length > 0
-              ? parsed.security.fixedLocalIp.trim()
-              : undefined;
-          const mode = parsed.security?.fixedIpMode;
-          if (explicitIp) return explicitIp;
-          if (mode === 'auto') return undefined;
-          return DEFAULT_FIXED_LOCAL_IP;
-        })(),
-        fixedIpMode:
-          parsed.security?.fixedIpMode === 'auto'
-            ? ('auto' as const)
-            : ('pinned' as const),
-        fixedPort:
-          typeof parsed.security?.fixedPort === 'number' &&
-          parsed.security.fixedPort >= 1024 &&
-          parsed.security.fixedPort <= 65535
-            ? Math.round(parsed.security.fixedPort)
-            : undefined,
-        strictBindFixedIp: Boolean(parsed.security?.strictBindFixedIp),
-      },
-    };
-  } catch {
-    saveState(defaults);
-    return defaults;
   }
+
+  const backupParsed = tryReadParsedState(STATE_BACKUP_FILE);
+  if (backupParsed) {
+    try {
+      const recovered = hydrateParsedState(backupParsed, defaultHostName);
+      console.warn('[Storage Recovery] Restored state.json from state.json.bak after unclean shutdown.');
+      saveState(recovered);
+      return recovered;
+    } catch {
+      // fall through to defaults
+    }
+  }
+
+  saveState(defaults);
+  return defaults;
 }
 
 export function saveState(state: PersistedState): void {
   ensureStorageDirs();
+  const serialized = JSON.stringify(state, null, 2);
+
+  // Preserve last known-good state.json into state.json.bak before replacing
+  if (tryReadParsedState(STATE_FILE)) {
+    const bakTmpPath = `${STATE_BACKUP_FILE}.${process.pid}.tmp`;
+    try {
+      fs.copyFileSync(STATE_FILE, bakTmpPath);
+      fs.renameSync(bakTmpPath, STATE_BACKUP_FILE);
+    } catch {
+      try {
+        if (fs.existsSync(bakTmpPath)) fs.unlinkSync(bakTmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   const tmpPath = `${STATE_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf8');
+  const fd = fs.openSync(tmpPath, 'w');
+  try {
+    fs.writeFileSync(fd, serialized, 'utf8');
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+      // fsync may not be supported on all filesystems
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(tmpPath, STATE_FILE);
 }

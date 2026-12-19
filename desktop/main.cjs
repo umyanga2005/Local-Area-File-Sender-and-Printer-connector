@@ -8,6 +8,7 @@ const {
   dialog,
   ipcMain,
   nativeImage,
+  powerMonitor,
   shell,
 } = require('electron');
 const { spawn } = require('node:child_process');
@@ -17,22 +18,202 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
+const USER_DATA_DIR = app.getPath('userData');
+const MAIN_LOG_FILE = path.join(USER_DATA_DIR, 'desktop-main.log');
+const RUNTIME_LOCK_FILE = path.join(USER_DATA_DIR, '.session-running.json');
+const CRASH_HISTORY_FILE = path.join(USER_DATA_DIR, '.crash-history.json');
+
+function appendMainLog(level, message) {
+  try {
+    fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+    try {
+      if (fs.existsSync(MAIN_LOG_FILE) && fs.statSync(MAIN_LOG_FILE).size > 512 * 1024) {
+        const bak = `${MAIN_LOG_FILE}.1`;
+        if (fs.existsSync(bak)) fs.unlinkSync(bak);
+        fs.renameSync(MAIN_LOG_FILE, bak);
+      }
+    } catch {
+      // ignore log rotation errors
+    }
+    fs.appendFileSync(
+      MAIN_LOG_FILE,
+      `[${new Date().toISOString()}] [${level}] ${message}\n`,
+      'utf8'
+    );
+  } catch {
+    // ignore disk logging errors
+  }
+}
+
+function tryReadJsonFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAtomicJsonWithBackup(filePath, data) {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const serialized = JSON.stringify(data, null, 2);
+    const bakPath = `${filePath}.bak`;
+    if (tryReadJsonFile(filePath)) {
+      const bakTmp = `${bakPath}.${process.pid}.tmp`;
+      try {
+        fs.copyFileSync(filePath, bakTmp);
+        fs.renameSync(bakTmp, bakPath);
+      } catch {
+        try {
+          if (fs.existsSync(bakTmp)) fs.unlinkSync(bakTmp);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const tmpPath = `${filePath}.${process.pid}.tmp`;
+    const fd = fs.openSync(tmpPath, 'w');
+    try {
+      fs.writeFileSync(fd, serialized, 'utf8');
+      try {
+        fs.fsyncSync(fd);
+      } catch {
+        // ignore if unsupported
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // ignore disk preference write errors
+  }
+}
+
+function repairStateFromBackupIfCorrupt() {
+  try {
+    const stateFile = path.join(USER_DATA_DIR, 'state.json');
+    const stateBakFile = `${stateFile}.bak`;
+    if (!tryReadJsonFile(stateFile) && tryReadJsonFile(stateBakFile)) {
+      const tmp = `${stateFile}.${process.pid}.repair.tmp`;
+      fs.copyFileSync(stateBakFile, tmp);
+      fs.renameSync(tmp, stateFile);
+      appendMainLog('WARN', 'Auto-repaired corrupted state.json from state.json.bak');
+      return true;
+    }
+  } catch (err) {
+    appendMainLog('ERROR', `State backup repair failed: ${err?.message || err}`);
+  }
+  return false;
+}
+
+function repairVolatileCaches(includeGpuCache = true) {
+  try {
+    if (!fs.existsSync(USER_DATA_DIR)) return;
+    // Remove orphaned temp files from unclean writes
+    for (const entry of fs.readdirSync(USER_DATA_DIR)) {
+      if (entry.endsWith('.tmp')) {
+        try {
+          fs.unlinkSync(path.join(USER_DATA_DIR, entry));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    // Clear volatile Chromium shader/code caches without touching state.json, vault, or prefs
+    const volatileDirs = ['Cache', 'Code Cache'];
+    if (includeGpuCache) {
+      volatileDirs.push('GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'ShaderCache');
+    }
+    for (const dirName of volatileDirs) {
+      const fullPath = path.join(USER_DATA_DIR, dirName);
+      if (fs.existsSync(fullPath)) {
+        try {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+        } catch {
+          // ignore locked cache files
+        }
+      }
+    }
+  } catch {
+    // ignore cache repair errors
+  }
+}
+
+function readRecentCrashes(windowMs = 10 * 60 * 1000) {
+  const cutoff = Date.now() - windowMs;
+  const parsed = tryReadJsonFile(CRASH_HISTORY_FILE);
+  const rawList = Array.isArray(parsed?.timestamps) ? parsed.timestamps : [];
+  return rawList.filter((ts) => typeof ts === 'number' && ts >= cutoff);
+}
+
+function recordCrashEvent() {
+  const recent = readRecentCrashes(10 * 60 * 1000);
+  recent.push(Date.now());
+  const trimmed = recent.slice(-10);
+  writeAtomicJsonWithBackup(CRASH_HISTORY_FILE, { timestamps: trimmed });
+  return trimmed.length;
+}
+
+function clearCrashHistory() {
+  try {
+    if (fs.existsSync(CRASH_HISTORY_FILE)) fs.unlinkSync(CRASH_HISTORY_FILE);
+  } catch {
+    // ignore
+  }
+}
+
+function checkAndPrepareDirtyShutdownRecovery() {
+  const hadUncleanShutdown = fs.existsSync(RUNTIME_LOCK_FILE);
+  const recentCrashCount = readRecentCrashes(10 * 60 * 1000).length;
+
+  if (recentCrashCount >= 2 || process.argv.includes('--safe-gpu')) {
+    try {
+      app.disableHardwareAcceleration();
+      app.commandLine.appendSwitch('disable-gpu');
+      appendMainLog('WARN', `Enabled software rendering fallback (recent crashes: ${recentCrashCount}).`);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (hadUncleanShutdown) {
+    appendMainLog('WARN', 'Detected unclean PC shutdown or crash on previous session; running silent auto-repair.');
+    repairVolatileCaches(true);
+    repairStateFromBackupIfCorrupt();
+  }
+}
+
+function writeSessionMarker() {
+  writeAtomicJsonWithBackup(RUNTIME_LOCK_FILE, {
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+  });
+}
+
+function clearSessionMarker() {
+  try {
+    if (fs.existsSync(RUNTIME_LOCK_FILE)) fs.unlinkSync(RUNTIME_LOCK_FILE);
+  } catch {
+    // ignore
+  }
+}
+
+checkAndPrepareDirtyShutdownRecovery();
+
 function resolveInitialPort() {
   const envPort = Number(process.env.PORT);
   if (Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535) {
     return envPort;
   }
-  try {
-    const stateFile = path.join(app.getPath('userData'), 'state.json');
-    if (fs.existsSync(stateFile)) {
-      const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-      const savedPort = Number(parsed?.security?.fixedPort);
-      if (Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535) {
-        return savedPort;
-      }
-    }
-  } catch {
-    // fallback to default 3000
+  const stateFile = path.join(USER_DATA_DIR, 'state.json');
+  const parsed = tryReadJsonFile(stateFile) || tryReadJsonFile(`${stateFile}.bak`);
+  const savedPort = Number(parsed?.security?.fixedPort);
+  if (Number.isInteger(savedPort) && savedPort >= 1024 && savedPort <= 65535) {
+    return savedPort;
   }
   return 3000;
 }
@@ -48,24 +229,29 @@ let serverProcess = null;
 let serverExitCode = null;
 let isQuitting = false;
 let spawnOwnedServer = false;
+let backendRestartInProgress = false;
+let consecutiveHealthFailures = 0;
+let healthWatchdogTimer = null;
+let updatePollTimer = null;
 let desktopPrefs = { autoStartAtLogin: true };
+let trayUpdateInfo = {
+  updateAvailable: false,
+  latestVersion: null,
+  releaseTag: null,
+};
 
 function getPrefsPath() {
-  return path.join(app.getPath('userData'), 'desktop-prefs.json');
+  return path.join(USER_DATA_DIR, 'desktop-prefs.json');
 }
 
 function loadDesktopPrefs() {
   const prefsPath = getPrefsPath();
-  try {
-    if (fs.existsSync(prefsPath)) {
-      const parsed = JSON.parse(fs.readFileSync(prefsPath, 'utf8'));
-      return {
-        autoStartAtLogin:
-          typeof parsed.autoStartAtLogin === 'boolean' ? parsed.autoStartAtLogin : true,
-      };
-    }
-  } catch {
-    // fall back to default
+  const parsed = tryReadJsonFile(prefsPath) || tryReadJsonFile(`${prefsPath}.bak`);
+  if (parsed) {
+    return {
+      autoStartAtLogin:
+        typeof parsed.autoStartAtLogin === 'boolean' ? parsed.autoStartAtLogin : true,
+    };
   }
   const initial = { autoStartAtLogin: true };
   saveDesktopPrefs(initial);
@@ -73,13 +259,7 @@ function loadDesktopPrefs() {
 }
 
 function saveDesktopPrefs(prefs) {
-  try {
-    const userDataDir = app.getPath('userData');
-    fs.mkdirSync(userDataDir, { recursive: true });
-    fs.writeFileSync(getPrefsPath(), JSON.stringify(prefs, null, 2), 'utf8');
-  } catch {
-    // ignore disk preference write errors
-  }
+  writeAtomicJsonWithBackup(getPrefsPath(), prefs);
 }
 
 function applyAutoStart(enabled) {
@@ -129,7 +309,7 @@ if (!gotLock) {
     if (Array.isArray(commandLine) && commandLine.includes('--hidden')) {
       return;
     }
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
@@ -148,7 +328,7 @@ function getResourcesRoot() {
 
 function checkHealth() {
   return new Promise((resolve) => {
-    const req = http.get(`${APP_URL}/api/health`, { timeout: 1200 }, (res) => {
+    const req = http.get(`${APP_URL}/api/health`, { timeout: 1500 }, (res) => {
       res.resume();
       resolve(res.statusCode === 200);
     });
@@ -158,6 +338,52 @@ function checkHealth() {
       resolve(false);
     });
   });
+}
+
+function fetchUpdateSummary() {
+  return new Promise((resolve) => {
+    const req = http.get(`${APP_URL}/api/updates/summary`, { timeout: 2000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          resolve(null);
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
+async function refreshTrayUpdateStatus() {
+  if (isQuitting) return;
+  const summary = await fetchUpdateSummary();
+  if (!summary) return;
+  const nextAvail = Boolean(summary.updateAvailable);
+  const nextVer = summary.latestVersion || null;
+  const nextTag = summary.releaseTag || null;
+  if (
+    trayUpdateInfo.updateAvailable !== nextAvail ||
+    trayUpdateInfo.latestVersion !== nextVer ||
+    trayUpdateInfo.releaseTag !== nextTag
+  ) {
+    trayUpdateInfo = {
+      updateAvailable: nextAvail,
+      latestVersion: nextVer,
+      releaseTag: nextTag,
+    };
+    updateTrayMenu();
+  }
 }
 
 async function waitForBackend(timeoutMs = 25000) {
@@ -177,9 +403,9 @@ async function waitForBackend(timeoutMs = 25000) {
 function resolveHostShareFilePathFromState(shareId, relativePath) {
   try {
     if (!shareId || !relativePath || relativePath.includes('\0')) return null;
-    const stateFile = path.join(app.getPath('userData'), 'state.json');
-    if (!fs.existsSync(stateFile)) return null;
-    const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const stateFile = path.join(USER_DATA_DIR, 'state.json');
+    const parsed = tryReadJsonFile(stateFile) || tryReadJsonFile(`${stateFile}.bak`);
+    if (!parsed) return null;
     const shares = Array.isArray(parsed?.hostShares) ? parsed.hostShares : [];
     const share = shares.find(
       (s) => s && s.id === shareId && s.sourceKind !== 'remote-agent' && typeof s.rootPath === 'string'
@@ -220,12 +446,62 @@ function getSyncDragIcon() {
   return nativeImage.createEmpty();
 }
 
+async function restartBackendWithSelfRepair(reason) {
+  if (isQuitting || backendRestartInProgress) return false;
+  backendRestartInProgress = true;
+  appendMainLog('WARN', `Triggering automatic backend self-repair (${reason}).`);
+  try {
+    const crashCount = recordCrashEvent();
+    if (serverProcess) {
+      try {
+        serverProcess.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      serverProcess = null;
+    }
+    repairStateFromBackupIfCorrupt();
+    repairVolatileCaches(false);
+
+    if (crashCount >= 4) {
+      appendMainLog('WARN', 'Multiple crashes detected; performing clean desktop relaunch with GPU fallback.');
+      repairVolatileCaches(true);
+      isQuitting = true;
+      clearSessionMarker();
+      const baseArgs = process.argv.slice(1).filter((a) => a !== '--safe-gpu');
+      app.relaunch({ args: [...baseArgs, '--safe-gpu'] });
+      app.quit();
+      return false;
+    }
+
+    const delayMs = Math.min(8000, 1500 * crashCount);
+    await new Promise((r) => setTimeout(r, delayMs));
+    if (isQuitting) return false;
+
+    const ok = await startBackendIfNeeded();
+    if (ok) {
+      consecutiveHealthFailures = 0;
+      appendMainLog('INFO', 'Backend server recovered and healthy.');
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(APP_URL).catch(() => {});
+      }
+      return true;
+    }
+    return false;
+  } finally {
+    backendRestartInProgress = false;
+  }
+}
+
 async function startBackendIfNeeded() {
   const alreadyRunning = await checkHealth();
   if (alreadyRunning) {
     spawnOwnedServer = false;
+    consecutiveHealthFailures = 0;
     return true;
   }
+
+  repairStateFromBackupIfCorrupt();
 
   const resourcesRoot = getResourcesRoot();
   const serverEntry = path.join(resourcesRoot, 'server.mjs');
@@ -233,9 +509,17 @@ async function startBackendIfNeeded() {
     throw new Error(`Bundled server entry missing: ${serverEntry}`);
   }
 
-  const userDataDir = app.getPath('userData');
-  fs.mkdirSync(userDataDir, { recursive: true });
-  const logFile = path.join(userDataDir, 'server.log');
+  fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+  const logFile = path.join(USER_DATA_DIR, 'server.log');
+  try {
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) {
+      const bak = `${logFile}.1`;
+      if (fs.existsSync(bak)) fs.unlinkSync(bak);
+      fs.renameSync(logFile, bak);
+    }
+  } catch {
+    // ignore log rotation errors
+  }
   const logFd = fs.openSync(logFile, 'a');
 
   const basePath = process.env.PATH || '';
@@ -254,7 +538,7 @@ async function startBackendIfNeeded() {
     PORT: String(PORT),
     LOCALBRIDGE_PACKAGED: '1',
     LOCALBRIDGE_APP_VERSION: app.getVersion(),
-    LOCALBRIDGE_DATA_DIR: userDataDir,
+    LOCALBRIDGE_DATA_DIR: USER_DATA_DIR,
     LOCALBRIDGE_RESOURCES_DIR: resourcesRoot,
     LOCALBRIDGE_WEB_ROOT: path.join(resourcesRoot, 'dist'),
     LOCALBRIDGE_DESKTOP_IPC_SECRET: DESKTOP_IPC_SECRET,
@@ -262,28 +546,67 @@ async function startBackendIfNeeded() {
 
   spawnOwnedServer = true;
   serverExitCode = null;
-  serverProcess = spawn(process.execPath, [serverEntry], {
+  const spawnedChild = spawn(process.execPath, [serverEntry], {
     cwd: resourcesRoot,
     env: childEnv,
     stdio: ['ignore', logFd, logFd],
   });
+  serverProcess = spawnedChild;
 
-  serverProcess.on('exit', (code) => {
+  spawnedChild.on('exit', (code, signal) => {
     try {
       fs.closeSync(logFd);
     } catch {
       // ignore
     }
+    if (serverProcess === spawnedChild) {
+      serverProcess = null;
+    }
     serverExitCode = typeof code === 'number' ? code : -1;
-    serverProcess = null;
+
     // Code 0 while app isn't manually quitting indicates an intentional self-update handoff
-    if (!isQuitting && code === 0) {
+    if (!isQuitting && code === 0 && !signal) {
       isQuitting = true;
+      clearSessionMarker();
       app.quit();
+      return;
+    }
+
+    // Unexpected crash or termination while not quitting -> self-heal & restart silently
+    if (!isQuitting && !backendRestartInProgress) {
+      appendMainLog('WARN', `Backend exited unexpectedly (code=${code}, signal=${signal || 'none'}).`);
+      void restartBackendWithSelfRepair(`unexpected-exit-${code}`);
     }
   });
 
-  return await waitForBackend();
+  const healthy = await waitForBackend();
+  if (healthy) {
+    consecutiveHealthFailures = 0;
+  }
+  return healthy;
+}
+
+function startWatchdogs() {
+  if (healthWatchdogTimer) clearInterval(healthWatchdogTimer);
+  healthWatchdogTimer = setInterval(async () => {
+    if (isQuitting || backendRestartInProgress || !spawnOwnedServer) return;
+    const healthy = await checkHealth();
+    if (healthy) {
+      consecutiveHealthFailures = 0;
+      return;
+    }
+    consecutiveHealthFailures += 1;
+    if (consecutiveHealthFailures >= 2) {
+      appendMainLog('WARN', 'Backend failed consecutive health probes; initiating silent restart.');
+      void restartBackendWithSelfRepair('health-watchdog');
+    }
+  }, 20_000);
+
+  if (updatePollTimer) clearInterval(updatePollTimer);
+  setTimeout(() => void refreshTrayUpdateStatus(), 8_000);
+  updatePollTimer = setInterval(() => {
+    void refreshTrayUpdateStatus();
+  }, 5 * 60_000);
 }
 
 function getWindowIconPath() {
@@ -295,35 +618,42 @@ function getWindowIconPath() {
   return candidates.find((p) => fs.existsSync(p));
 }
 
-function createTray() {
-  const resourcesRoot = getResourcesRoot();
-  const trayIconPath = path.join(resourcesRoot, 'public', 'pwa-192x192.png');
-  if (!fs.existsSync(trayIconPath)) return;
+function openWorkspaceWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  } else {
+    createMainWindow();
+  }
+}
 
-  const icon = nativeImage.createFromPath(trayIconPath);
-  if (icon.isEmpty()) return;
+function updateTrayMenu() {
+  if (!tray) return;
+  const updateLabel = trayUpdateInfo.updateAvailable
+    ? `Update Available: ${trayUpdateInfo.releaseTag || `v${trayUpdateInfo.latestVersion || ''}`}`
+    : `Version v${app.getVersion()} (Up to Date)`;
 
-  tray = new Tray(process.platform === 'darwin' ? icon.resize({ width: 18, height: 18 }) : icon);
-  tray.setToolTip('DragonGroup LocalBridge LAN');
+  tray.setToolTip(
+    trayUpdateInfo.updateAvailable
+      ? `DragonGroup LocalBridge LAN — Update Ready (${trayUpdateInfo.releaseTag || trayUpdateInfo.latestVersion})`
+      : 'DragonGroup LocalBridge LAN'
+  );
 
   const menu = Menu.buildFromTemplate([
     {
       label: 'Open Workspace',
-      click: () => {
-        if (mainWindow) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
-        } else {
-          createMainWindow();
-        }
-      },
+      click: () => openWorkspaceWindow(),
     },
     {
       label: 'Open in Default Browser',
       click: () => {
         void shell.openExternal(APP_URL);
       },
+    },
+    {
+      label: updateLabel,
+      click: () => openWorkspaceWindow(),
     },
     { type: 'separator' },
     {
@@ -340,15 +670,27 @@ function createTray() {
     {
       label: 'Quit DragonGroup LocalBridge LAN',
       click: () => {
-        isQuitting = true;
+        performGracefulShutdown();
         app.quit();
       },
     },
   ]);
 
   tray.setContextMenu(menu);
+}
+
+function createTray() {
+  const resourcesRoot = getResourcesRoot();
+  const trayIconPath = path.join(resourcesRoot, 'public', 'pwa-192x192.png');
+  if (!fs.existsSync(trayIconPath)) return;
+
+  const icon = nativeImage.createFromPath(trayIconPath);
+  if (icon.isEmpty()) return;
+
+  tray = new Tray(process.platform === 'darwin' ? icon.resize({ width: 18, height: 18 }) : icon);
+  updateTrayMenu();
   tray.on('click', () => {
-    if (!mainWindow) {
+    if (!mainWindow || mainWindow.isDestroyed()) {
       createMainWindow();
       return;
     }
@@ -387,6 +729,33 @@ function createMainWindow() {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting) return;
+    appendMainLog('WARN', `Renderer process gone (${details?.reason || 'unknown'}); auto-reloading.`);
+    repairVolatileCaches(true);
+    setTimeout(() => {
+      if (isQuitting) return;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(APP_URL).catch(() => {});
+      } else {
+        createMainWindow();
+      }
+    }, 800);
+  });
+
+  mainWindow.webContents.on('did-fail-load', () => {
+    if (isQuitting) return;
+    setTimeout(() => {
+      if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+        void checkHealth().then((ok) => {
+          if (ok && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.loadURL(APP_URL).catch(() => {});
+          }
+        });
+      }
+    }, 2000);
+  });
+
   void mainWindow.loadURL(APP_URL);
 
   mainWindow.on('close', (event) => {
@@ -401,8 +770,57 @@ function createMainWindow() {
   });
 }
 
+function performGracefulShutdown() {
+  if (isQuitting) return;
+  isQuitting = true;
+  if (healthWatchdogTimer) {
+    clearInterval(healthWatchdogTimer);
+    healthWatchdogTimer = null;
+  }
+  if (updatePollTimer) {
+    clearInterval(updatePollTimer);
+    updatePollTimer = null;
+  }
+  clearSessionMarker();
+  if (spawnOwnedServer && serverProcess) {
+    try {
+      serverProcess.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+app.on('child-process-gone', (_event, details) => {
+  if (isQuitting) return;
+  if (details?.type === 'GPU') {
+    appendMainLog('WARN', 'Chromium GPU child process crashed; clearing GPU cache.');
+    repairVolatileCaches(true);
+  }
+});
+
+app.on('session-end', () => {
+  appendMainLog('INFO', 'OS session-end received; flushing state and stopping cleanly.');
+  performGracefulShutdown();
+});
+
+process.on('uncaughtException', (err) => {
+  appendMainLog('ERROR', `Main uncaughtException: ${err?.stack || err}`);
+});
+
+process.on('unhandledRejection', (reason) => {
+  appendMainLog('ERROR', `Main unhandledRejection: ${reason}`);
+});
+
 app.whenReady().then(async () => {
   try {
+    writeSessionMarker();
+
+    powerMonitor.on('shutdown', () => {
+      appendMainLog('INFO', 'OS shutdown event received; flushing cleanly.');
+      performGracefulShutdown();
+    });
+
     ipcMain.on('localbridge:start-native-drag-sync', (event, payload) => {
       try {
         const shareId = typeof payload?.shareId === 'string' ? payload.shareId : '';
@@ -423,11 +841,28 @@ app.whenReady().then(async () => {
     desktopPrefs = loadDesktopPrefs();
     applyAutoStart(desktopPrefs.autoStartAtLogin);
 
-    const ready = await startBackendIfNeeded();
+    let ready = await startBackendIfNeeded();
     if (!ready) {
+      appendMainLog('WARN', 'Initial backend startup check timed out; running silent cache & backup repair retry.');
+      repairVolatileCaches(true);
+      repairStateFromBackupIfCorrupt();
+      await new Promise((r) => setTimeout(r, 2000));
+      ready = await startBackendIfNeeded();
+    }
+
+    if (!ready) {
+      const crashes = recordCrashEvent();
+      if (crashes <= 1) {
+        clearSessionMarker();
+        const baseArgs = process.argv.slice(1).filter((a) => a !== '--safe-gpu');
+        app.relaunch({ args: [...baseArgs, '--safe-gpu'] });
+        isQuitting = true;
+        app.quit();
+        return;
+      }
       let logTail = '';
       try {
-        const logPath = path.join(app.getPath('userData'), 'server.log');
+        const logPath = path.join(USER_DATA_DIR, 'server.log');
         if (fs.existsSync(logPath)) {
           const text = fs.readFileSync(logPath, 'utf8').trim();
           logTail = text.split(/\r?\n/).slice(-8).join('\n');
@@ -437,51 +872,43 @@ app.whenReady().then(async () => {
       }
       dialog.showErrorBox(
         'DragonGroup LocalBridge LAN',
-        `The local server did not respond on port ${PORT}. Check logs inside:\n${app.getPath('userData')}${logTail ? `\n\nRecent log:\n${logTail}` : ''}`
+        `The local server did not respond on port ${PORT} after automatic repair. Check logs inside:\n${USER_DATA_DIR}${logTail ? `\n\nRecent log:\n${logTail}` : ''}`
       );
-      isQuitting = true;
+      performGracefulShutdown();
       app.quit();
       return;
     }
 
+    clearCrashHistory();
     createTray();
+    startWatchdogs();
+
     if (!startHidden || !tray) {
       createMainWindow();
     }
 
     app.on('activate', () => {
-      if (mainWindow) {
-        mainWindow.show();
-        mainWindow.focus();
-      } else {
-        createMainWindow();
-      }
+      openWorkspaceWindow();
     });
   } catch (err) {
+    appendMainLog('ERROR', `Startup error: ${err?.stack || err}`);
     dialog.showErrorBox(
       'DragonGroup LocalBridge LAN — Startup Error',
       err instanceof Error ? err.message : String(err)
     );
-    isQuitting = true;
+    performGracefulShutdown();
     app.quit();
   }
 });
 
 app.on('before-quit', () => {
-  isQuitting = true;
-  if (spawnOwnedServer && serverProcess) {
-    try {
-      serverProcess.kill('SIGTERM');
-    } catch {
-      // ignore
-    }
-  }
+  performGracefulShutdown();
 });
 
 app.on('window-all-closed', () => {
   // Keep running in tray until user clicks Quit
   if (!tray && process.platform !== 'darwin') {
-    isQuitting = true;
+    performGracefulShutdown();
     app.quit();
   }
 });

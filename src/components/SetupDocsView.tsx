@@ -404,7 +404,7 @@ export function SetupDocsView({
           <div>
             <div className="text-slate-400">Installed · Latest GitHub</div>
             <div className="font-mono tabular-nums text-slate-200 mt-0.5">
-              v{updateStatus?.currentVersion || '1.2.1'}
+              v{updateStatus?.currentVersion || '1.2.2'}
               {updateStatus?.currentCommit ? ` (${updateStatus.currentCommit})` : ''}
               {' · '}
               {updateStatus?.releaseTag ||

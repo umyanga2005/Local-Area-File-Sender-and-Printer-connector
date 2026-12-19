@@ -254,7 +254,6 @@ export default function App() {
       updateStatus?.state === 'restarting');
 
   const showUpdateNotification =
-    isHostClient &&
     Boolean(updateStatus?.updateAvailable) &&
     dismissedUpdateCommit !== (updateStatus?.releaseTag || updateStatus?.latestCommit) &&
     !isUpdatingNow;
@@ -613,28 +612,39 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {updateStatus.canAutoUpdate ||
-                updateStatus.installMode === 'packaged' ||
-                updateStatus.installMode === 'archive' ? (
-                  <button
-                    type="button"
-                    onClick={() => void triggerUpdateNow()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>
-                      {updateStatus.installMode === 'packaged'
-                        ? 'Update & Install'
-                        : 'Update & Restart'}
-                    </span>
-                  </button>
+                {isHostClient ? (
+                  updateStatus.canAutoUpdate ||
+                  updateStatus.installMode === 'packaged' ||
+                  updateStatus.installMode === 'archive' ? (
+                    <button
+                      type="button"
+                      onClick={() => void triggerUpdateNow()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>
+                        {updateStatus.installMode === 'packaged'
+                          ? 'Update & Install'
+                          : 'Update & Restart'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('docs')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <span>View Update Details</span>
+                    </button>
+                  )
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('docs')}
+                    onClick={() => setActiveTab('printers')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap"
                   >
-                    <span>View Update Details</span>
+                    <ArrowDownToLine className="w-3.5 h-3.5" />
+                    <span>Open Downloads</span>
                   </button>
                 )}
                 <button

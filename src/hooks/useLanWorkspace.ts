@@ -1197,7 +1197,7 @@ export function useLanWorkspace() {
     const disp = res.headers.get('Content-Disposition') || '';
     const match = disp.match(/filename="([^"]+)"/i);
     const filename =
-      match?.[1] || 'DragonGroup-LocalBridge-PrintAgent-1.2.1-win-x64-Setup.exe';
+      match?.[1] || 'DragonGroup-LocalBridge-PrintAgent-1.2.2-win-x64-Setup.exe';
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

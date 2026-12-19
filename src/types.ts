@@ -208,6 +208,7 @@ export interface WindowsAgentExeStatus {
   source: 'local-host' | 'github-release' | 'github-actions' | 'none';
   filename: string;
   sizeBytes: number;
+  hostVersion?: string;
   latestVersion: string | null;
   latestTag: string | null;
   latestCommit: string | null;

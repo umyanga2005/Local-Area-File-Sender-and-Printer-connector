@@ -28,7 +28,6 @@ import {
   generateWindowsAgentSetupScript,
 } from './server/agentTemplate.ts';
 import { MdnsServiceResponder } from './server/mdns.ts';
-import { startPodCloudBridge, type PodCloudBridgeHandle } from './server/podCloudBridge.ts';
 import {
   buildStaticIpScript,
   computeFixedIpStatus,
@@ -139,6 +138,7 @@ const EXPECTED_AGENT_PROTOCOL_VERSION = 2;
 let activeBindHost = '0.0.0.0';
 let activeBindWarning: string | undefined;
 let ippPort631Active = false;
+let reconcileBindModeFn: ((reason: string) => Promise<void>) | null = null;
 
 let cachedOsPrinters: PrinterTarget[] = [];
 let osSpoolerAvailable = false;
@@ -535,10 +535,22 @@ async function buildSnapshot(
     isHostClient,
     ownerName: SYSTEM_OWNER,
     security: getSecurityStatus(authenticated, isHostClient),
-    updateStatus: isHostClient ? getCurrentUpdateStatus(githubTokenProvider) : undefined,
+    updateStatus: isHostClient
+      ? getCurrentUpdateStatus(githubTokenProvider)
+      : sanitizeUpdateStatusForLan(getCurrentUpdateStatus(githubTokenProvider)),
     mdnsActive: mdns.active,
     mdnsHostname: mdns.hostname,
     ippPort631Active,
+  };
+}
+
+function sanitizeUpdateStatusForLan(status: AppUpdateStatus): AppUpdateStatus {
+  return {
+    ...status,
+    canAutoUpdate: false,
+    tokenConfigured: undefined,
+    tokenSource: undefined,
+    authRequired: false,
   };
 }
 
@@ -555,18 +567,24 @@ function safeWsSend(ws: WebSocket, encoded: string): void {
   }
 }
 
-let podCloudBridge: PodCloudBridgeHandle | null = null;
-
 function broadcast(msg: WsServerMessage): void {
-  const hostOnly = msg.type === 'devices:updated' || msg.type === 'update:status';
+  const hostOnly = msg.type === 'devices:updated';
   const encoded = JSON.stringify(msg);
+  const lanUpdateEncoded =
+    msg.type === 'update:status'
+      ? JSON.stringify({
+          type: 'update:status',
+          status: sanitizeUpdateStatusForLan(msg.status),
+        } satisfies WsServerMessage)
+      : encoded;
   for (const s of sessions.values()) {
     if (!s.authenticated) continue;
     if (hostOnly && !s.isHostClient) continue;
+    if (msg.type === 'update:status' && !s.isHostClient) {
+      safeWsSend(s.ws, lanUpdateEncoded);
+      continue;
+    }
     safeWsSend(s.ws, encoded);
-  }
-  if (msg.type === 'printers:updated' || msg.type === 'devices:updated') {
-    podCloudBridge?.syncPrinters();
   }
 }
 
@@ -1028,6 +1046,15 @@ async function startServer(): Promise<void> {
     next();
   };
 
+  const requireAuthOrAgent: express.RequestHandler = (req, res, next) => {
+    const agentHeader = req.header('x-pairing-token') || getBearerToken(req);
+    if (!isRequestAuthenticated(req) && !verifyAgentAuth(agentHeader, state.security)) {
+      res.status(401).json({ error: 'LAN access PIN or valid pairing token required.' });
+      return;
+    }
+    next();
+  };
+
   const requireHostOrigin: express.RequestHandler = (req, res, next) => {
     if (!isRequestFromHost(req)) {
       res.status(403).json({
@@ -1042,6 +1069,19 @@ async function startServer(): Promise<void> {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, hostname: HOST_HOSTNAME, port: PORT });
+  });
+
+  // Safe non-secret version & update summary for Desktop Tray and connected agents
+  app.get('/api/updates/summary', (_req, res) => {
+    const status = getCurrentUpdateStatus(githubTokenProvider);
+    res.json({
+      currentVersion: status.currentVersion,
+      latestVersion: status.latestVersion,
+      releaseTag: status.releaseTag,
+      updateAvailable: status.updateAvailable,
+      installMode: status.installMode,
+      state: status.state,
+    });
   });
 
   // Security & PIN endpoints
@@ -1193,6 +1233,7 @@ async function startServer(): Promise<void> {
     }
 
     saveState(state);
+    await reconcileBindModeFn?.('fixed-ip-updated');
     await syncMdnsServices();
     broadcastSecurityUpdated();
     res.json({
@@ -3394,7 +3435,7 @@ async function startServer(): Promise<void> {
     };
   };
 
-  app.get('/api/agent/windows-exe-status', requireAuth, async (_req, res) => {
+  app.get('/api/agent/windows-exe-status', requireAuthOrAgent, async (_req, res) => {
     const localExe = getLocalWindowsAgentExeSummary();
     try {
       const resolution = await resolveWindowsAgentExeStatus(
@@ -3405,7 +3446,10 @@ async function startServer(): Promise<void> {
           filename: localExe.filename,
         }
       );
-      res.json(resolution.info);
+      res.json({
+        ...resolution.info,
+        hostVersion: getCurrentAppVersion(),
+      });
     } catch (err) {
       res.status(500).json({
         error:
@@ -3416,7 +3460,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/agent/windows-exe', requireAuth, async (_req, res) => {
+  app.get('/api/agent/windows-exe', requireAuthOrAgent, async (_req, res) => {
     const localExe = getLocalWindowsAgentExeSummary();
     try {
       const resolution = await resolveWindowsAgentExeStatus(
@@ -3693,6 +3737,9 @@ async function startServer(): Promise<void> {
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   let printerScanInterval: ReturnType<typeof setInterval> | null = null;
   let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
+  let bindWatchInterval: ReturnType<typeof setInterval> | null = null;
+  let shuttingDown = false;
+  let bindReconcileInFlight = false;
   let isRefreshingPrinters = false;
 
   const computePrinterSignature = (printers: PrinterTarget[]): string =>
@@ -3785,10 +3832,14 @@ async function startServer(): Promise<void> {
     void applyGitHubUpdate(
       broadcastUpdateStatus,
       async () => {
+        shuttingDown = true;
+        reconcileBindModeFn = null;
+        rawGatewayManager.stopAll();
         mdnsResponder.stop();
         if (heartbeatInterval) clearInterval(heartbeatInterval);
         if (printerScanInterval) clearInterval(printerScanInterval);
         if (updateCheckInterval) clearInterval(updateCheckInterval);
+        if (bindWatchInterval) clearInterval(bindWatchInterval);
         for (const s of sessions.values()) {
           try {
             s.ws.close(1012, 'Server restarting after update');
@@ -3801,6 +3852,23 @@ async function startServer(): Promise<void> {
           const timer = setTimeout(done, 1500);
           try {
             wss?.close();
+            if (loopbackHttpServer) {
+              try {
+                loopbackHttpServer.close();
+              } catch {
+                // ignore
+              }
+              loopbackHttpServer = null;
+            }
+            if (ipp631HttpServer) {
+              try {
+                ipp631HttpServer.close();
+              } catch {
+                // ignore
+              }
+              ipp631HttpServer = null;
+              ippPort631Active = false;
+            }
             if (httpServer) {
               httpServer.close(() => {
                 clearTimeout(timer);
@@ -4280,32 +4348,6 @@ async function startServer(): Promise<void> {
     void checkForGitHubUpdates(broadcastUpdateStatus, githubTokenProvider);
   }, 15 * 60_000);
 
-  httpServer.on('close', () => {
-    rawGatewayManager.stopAll();
-    mdnsResponder.stop();
-    if (heartbeatInterval) clearInterval(heartbeatInterval);
-    if (printerScanInterval) clearInterval(printerScanInterval);
-    clearTimeout(initialUpdateTimer);
-    if (updateCheckInterval) clearInterval(updateCheckInterval);
-    if (loopbackHttpServer) {
-      try {
-        loopbackHttpServer.close();
-      } catch {
-        // ignore
-      }
-      loopbackHttpServer = null;
-    }
-    if (ipp631HttpServer) {
-      try {
-        ipp631HttpServer.close();
-      } catch {
-        // ignore
-      }
-      ipp631HttpServer = null;
-      ippPort631Active = false;
-    }
-  });
-
   const startOptionalIpp631Listener = (bindAddress: string) => {
     if (PORT === 631 || ipp631HttpServer) return;
     try {
@@ -4326,95 +4368,216 @@ async function startServer(): Promise<void> {
     }
   };
 
-  const pinnedBindIp =
-    state.security.strictBindFixedIp && state.security.fixedLocalIp
-      ? state.security.fixedLocalIp.trim()
-      : '';
-  const hasPinnedOnNic = Boolean(
-    pinnedBindIp && getLanInterfaceCandidatesSync(pinnedBindIp).some((c) => c.address === pinnedBindIp)
-  );
+  const closeServerQuietly = (srv: http.Server | null, timeoutMs = 800): Promise<void> =>
+    new Promise((resolve) => {
+      if (!srv) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          if (typeof srv.closeAllConnections === 'function') {
+            srv.closeAllConnections();
+          }
+        } catch {
+          // ignore
+        }
+        finish();
+      }, timeoutMs);
+      try {
+        srv.close(() => {
+          clearTimeout(timer);
+          finish();
+        });
+        if (typeof srv.closeIdleConnections === 'function') {
+          srv.closeIdleConnections();
+        }
+      } catch {
+        clearTimeout(timer);
+        finish();
+      }
+    });
 
-  const startAllInterfacesFallback = (warning?: string) => {
-    activeBindHost = '0.0.0.0';
-    activeBindWarning = warning;
-    httpServer!.listen(PORT, '0.0.0.0', () => {
-      console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
-      if (warning) console.warn('[Fixed IP Bind]', warning);
-      startOptionalIpp631Listener('0.0.0.0');
+  const bindListenersToTarget = async (
+    desiredBindHost: string,
+    warningOnFallback?: string
+  ): Promise<void> => {
+    const oldPrimary = httpServer;
+    const oldLoopback = loopbackHttpServer;
+    const oldIpp = ipp631HttpServer;
+    loopbackHttpServer = null;
+    ipp631HttpServer = null;
+    ippPort631Active = false;
+
+    if (oldPrimary && oldPrimary.listening) {
+      await Promise.all([
+        closeServerQuietly(oldPrimary, 700),
+        closeServerQuietly(oldLoopback, 400),
+        closeServerQuietly(oldIpp, 400),
+      ]);
+      httpServer = http.createServer(app);
+      httpServer.requestTimeout = 0;
+      httpServer.headersTimeout = 120_000;
+      attachWsUpgrade(httpServer);
+    }
+
+    const primaryServer = httpServer!;
+
+    if (desiredBindHost !== '0.0.0.0') {
+      await new Promise<void>((resolve) => {
+        let resolved = false;
+        const finish = () => {
+          if (!resolved) {
+            resolved = true;
+            resolve();
+          }
+        };
+
+        const onPrimaryError = (err: NodeJS.ErrnoException) => {
+          console.warn(
+            `Strict bind to ${desiredBindHost}:${PORT} failed (${err.message}); falling back to 0.0.0.0`
+          );
+          activeBindHost = '0.0.0.0';
+          activeBindWarning = `Could not bind strictly to ${desiredBindHost}:${PORT} (${err.code || err.message}). Listening on 0.0.0.0 instead.`;
+          primaryServer.listen(PORT, '0.0.0.0', () => {
+            console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
+            startOptionalIpp631Listener('0.0.0.0');
+            finish();
+          });
+        };
+
+        primaryServer.once('error', onPrimaryError);
+        primaryServer.listen(PORT, desiredBindHost, () => {
+          primaryServer.removeListener('error', onPrimaryError);
+          activeBindHost = desiredBindHost;
+          activeBindWarning = undefined;
+          console.log(`LocalBridge LAN strictly bound to http://${desiredBindHost}:${PORT}`);
+          // Keep 127.0.0.1 reachable so the Electron desktop window continues operating locally
+          const loopback = http.createServer(app);
+          loopback.requestTimeout = 0;
+          loopback.headersTimeout = 120_000;
+          attachWsUpgrade(loopback);
+          loopback.on('error', (err) => {
+            console.warn('Loopback companion listener warning:', err.message);
+          });
+          loopback.listen(PORT, '127.0.0.1');
+          loopbackHttpServer = loopback;
+          startOptionalIpp631Listener(desiredBindHost);
+          finish();
+        });
+      });
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      activeBindHost = '0.0.0.0';
+      activeBindWarning = warningOnFallback;
+      primaryServer.listen(PORT, '0.0.0.0', () => {
+        console.log(`LocalBridge LAN listening on http://0.0.0.0:${PORT}`);
+        if (warningOnFallback) console.warn('[Fixed IP Bind]', warningOnFallback);
+        startOptionalIpp631Listener('0.0.0.0');
+        resolve();
+      });
     });
   };
 
-  if (pinnedBindIp && hasPinnedOnNic) {
-    activeBindHost = pinnedBindIp;
-    activeBindWarning = undefined;
-    const onPrimaryError = (err: NodeJS.ErrnoException) => {
-      console.warn(`Strict bind to ${pinnedBindIp}:${PORT} failed (${err.message}); falling back to 0.0.0.0`);
-      startAllInterfacesFallback(
-        `Could not bind strictly to ${pinnedBindIp}:${PORT} (${err.code || err.message}). Listening on 0.0.0.0 instead.`
+  const reconcileBindMode = async (reason: string): Promise<void> => {
+    if (shuttingDown || bindReconcileInFlight) return;
+    bindReconcileInFlight = true;
+    try {
+      const pinnedBindIp =
+        state.security.strictBindFixedIp && state.security.fixedLocalIp
+          ? state.security.fixedLocalIp.trim()
+          : '';
+      const hasPinnedOnNic = Boolean(
+        pinnedBindIp &&
+          getLanInterfaceCandidatesSync(pinnedBindIp).some((c) => c.address === pinnedBindIp)
       );
-    };
-    httpServer.once('error', onPrimaryError);
-    httpServer.listen(PORT, pinnedBindIp, () => {
-      httpServer?.removeListener('error', onPrimaryError);
-      console.log(`LocalBridge LAN strictly bound to http://${pinnedBindIp}:${PORT}`);
-      // Keep 127.0.0.1 reachable so the Electron desktop window continues operating locally
-      loopbackHttpServer = http.createServer(app);
-      loopbackHttpServer.requestTimeout = 0;
-      loopbackHttpServer.headersTimeout = 120_000;
-      attachWsUpgrade(loopbackHttpServer);
-      loopbackHttpServer.on('error', (err) => {
-        console.warn('Loopback companion listener warning:', err.message);
-      });
-      loopbackHttpServer.listen(PORT, '127.0.0.1');
-      startOptionalIpp631Listener(pinnedBindIp);
-    });
-  } else {
-    const warn =
-      pinnedBindIp && !hasPinnedOnNic
-        ? `Strict bind requested for ${pinnedBindIp}, which is not assigned on any local adapter right now. Listening on 0.0.0.0 instead.`
-        : undefined;
-    startAllInterfacesFallback(warn);
-  }
+      const desiredBindHost = pinnedBindIp && hasPinnedOnNic ? pinnedBindIp : '0.0.0.0';
+      const desiredWarning =
+        pinnedBindIp && !hasPinnedOnNic
+          ? `Strict bind requested for ${pinnedBindIp}, which is not assigned on any local adapter right now. Listening on 0.0.0.0 instead.`
+          : undefined;
 
-  // Start outbound POD Cloud Print Bridge so Embroidery Windows PC #2 & Apple iPad
-  // can discover and silently print 4"x3" / 80mm barcode bills to any LocalBridge printer.
-  podCloudBridge = startPodCloudBridge({
-    getLanUrl: () => {
-      const pinned = state.security.fixedLocalIp?.trim();
-      const ip = pinned && net.isIPv4(pinned)
-        ? pinned
-        : getLanInterfaceCandidatesSync(pinned)[0]?.address || '192.168.1.250';
-      return `http://${ip}:${PORT}`;
-    },
-    getPrinters: () => buildAllPrinters(),
-    resolveSpoolPath: (spoolName) => resolveSpoolPath(spoolName),
-    dispatchBarcodePdf: ({
-      printer,
-      filePath,
-      spoolName,
-      fileName,
-      fileSizeBytes,
-      copies,
-      orientation,
-      submittedBy,
-    }) => {
-      enqueueAndDispatchPrintJob({
-        printer,
-        filePath,
-        jobFileId: `pod-barcode:${spoolName}`,
-        jobFileName: fileName,
-        jobFileSize: fileSizeBytes,
-        submittedBy,
-        copies,
-        orientation,
-        duplex: 'simplex',
-        colorMode: 'monochrome',
-        hostOrigin: null,
-        spoolName,
-        cleanupLocalAfterDispatch: printer.sourceType !== 'remote-agent-driver',
-      });
-    },
-  });
+      const isPrimaryListening = Boolean(httpServer?.listening);
+      if (isPrimaryListening && activeBindHost === desiredBindHost) {
+        if (activeBindWarning !== desiredWarning) {
+          activeBindWarning = desiredWarning;
+          await syncMdnsServices();
+          broadcastSecurityUpdated();
+        }
+        return;
+      }
+
+      if (reason !== 'startup') {
+        console.log(
+          `[Fixed IP Reconcile:${reason}] Transitioning bind from ${isPrimaryListening ? activeBindHost : 'stopped'} -> ${desiredBindHost}`
+        );
+      }
+
+      await bindListenersToTarget(desiredBindHost, desiredWarning);
+
+      if (reason !== 'startup') {
+        await syncMdnsServices();
+        broadcastSecurityUpdated();
+      }
+    } catch (err) {
+      console.warn('[Fixed IP Reconcile] Warning:', err instanceof Error ? err.message : err);
+    } finally {
+      bindReconcileInFlight = false;
+    }
+  };
+
+  reconcileBindModeFn = reconcileBindMode;
+
+  await reconcileBindMode('startup');
+
+  // Watch network interfaces every 5s so Strict Bind automatically locks onto 192.168.1.250 once Wi-Fi connects
+  bindWatchInterval = setInterval(() => {
+    void reconcileBindMode('adapter-watch');
+  }, 5_000);
+
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    reconcileBindModeFn = null;
+    console.log(`Received ${signal}; flushing workspace state and closing listeners cleanly...`);
+    try {
+      saveState(state);
+    } catch {
+      // ignore flush failure
+    }
+    rawGatewayManager.stopAll();
+    mdnsResponder.stop();
+    if (heartbeatInterval) clearInterval(heartbeatInterval);
+    if (printerScanInterval) clearInterval(printerScanInterval);
+    clearTimeout(initialUpdateTimer);
+    if (updateCheckInterval) clearInterval(updateCheckInterval);
+    if (bindWatchInterval) clearInterval(bindWatchInterval);
+    for (const s of sessions.values()) {
+      try {
+        s.ws.close(1001, 'Host shutting down');
+      } catch {
+        // ignore
+      }
+    }
+    void Promise.all([
+      closeServerQuietly(httpServer, 800),
+      closeServerQuietly(loopbackHttpServer, 400),
+      closeServerQuietly(ipp631HttpServer, 400),
+    ]).finally(() => {
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
 process.on('uncaughtException', (err) => {

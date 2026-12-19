@@ -119,7 +119,7 @@ export function getCurrentAppVersion(): string {
   if (meta.version && meta.version.trim()) {
     return meta.version.trim().replace(/^v/i, '');
   }
-  return '1.2.1';
+  return '1.2.2';
 }
 
 export function getInstallMode(): 'git' | 'packaged' | 'archive' {

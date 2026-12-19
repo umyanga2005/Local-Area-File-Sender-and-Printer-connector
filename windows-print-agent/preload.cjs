@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('printAgentApi', {
   reconnectNow: () => ipcRenderer.invoke('agent:reconnect-now'),
   rescanPrinters: () => ipcRenderer.invoke('agent:rescan-printers'),
   setPaused: (paused) => ipcRenderer.invoke('agent:set-paused', Boolean(paused)),
+  checkForUpdates: () => ipcRenderer.invoke('agent:check-updates'),
   openHostInBrowser: () => ipcRenderer.invoke('agent:open-host'),
   onStateChange: (callback) => {
     if (typeof callback !== 'function') return () => {};

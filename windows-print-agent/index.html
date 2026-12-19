@@ -258,13 +258,14 @@
               Automatically shares this PC&apos;s local &amp; USB printers with your LAN Host
             </p>
           </div>
-          <span id="versionLabel" class="mono subtitle">v1.2.1</span>
+          <span id="versionLabel" class="mono subtitle">v1.2.2</span>
         </div>
 
         <div class="status-line">
           <span id="statusText" class="status-warn">Connecting...</span>
           <span id="jobsLabel" class="mono subtitle">0 jobs printed</span>
         </div>
+        <div id="updateStatusLine" class="subtitle" style="margin-top: 6px; font-size: 11px;"></div>
       </section>
 
       <section class="card">
@@ -307,6 +308,7 @@
             <button type="submit" class="primary">Save &amp; Connect</button>
             <button type="button" id="rescanBtn">Rescan Printers</button>
             <button type="button" id="pauseBtn">Pause Sharing</button>
+            <button type="button" id="checkUpdateBtn">Check Update</button>
             <button type="button" id="openHostBtn">Open Host Dashboard</button>
           </div>
 
@@ -333,6 +335,7 @@
       const autoStartCheckbox = document.getElementById('autoStartCheckbox');
       const statusText = document.getElementById('statusText');
       const jobsLabel = document.getElementById('jobsLabel');
+      const updateStatusLine = document.getElementById('updateStatusLine');
       const versionLabel = document.getElementById('versionLabel');
       const printerCount = document.getElementById('printerCount');
       const printerList = document.getElementById('printerList');
@@ -360,9 +363,21 @@
 
       function renderPayload(payload, syncFormFields) {
         if (!payload) return;
-        const { config, agent, appVersion } = payload;
+        const { config, agent, appVersion, update } = payload;
         if (appVersion) {
           versionLabel.textContent = `v${appVersion}`;
+        }
+
+        if (update?.detail) {
+          updateStatusLine.textContent = update.detail;
+          updateStatusLine.style.color =
+            update.state === 'downloading' || update.state === 'installing' || update.state === 'available'
+              ? 'var(--warn)'
+              : update.state === 'error'
+                ? 'var(--err)'
+                : 'var(--muted)';
+        } else {
+          updateStatusLine.textContent = '';
         }
 
         currentPaused = Boolean(config?.paused);
@@ -447,6 +462,12 @@
 
       pauseBtn.addEventListener('click', async () => {
         const next = await window.printAgentApi.setPaused(!currentPaused);
+        renderPayload(next, false);
+      });
+
+      document.getElementById('checkUpdateBtn').addEventListener('click', async () => {
+        showFeedback('Checking Host for Print Agent updates...');
+        const next = await window.printAgentApi.checkForUpdates();
         renderPayload(next, false);
       });
 

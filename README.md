@@ -2,7 +2,7 @@
 
 **Enterprise-Grade Local Area Network File Hub, Zero-Copy Folder Browser & Universal Cross-Platform Printer Server**
 
-[![Release](https://img.shields.io/badge/Version-v1.2.1-2563EB?style=flat-square)](https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector/releases)
+[![Release](https://img.shields.io/badge/Version-v1.2.2-2563EB?style=flat-square)](https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector/releases)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS%20AirPrint-0F172A?style=flat-square)](#download--install-matrix)
 [![Fixed LAN IP](https://img.shields.io/badge/Default%20Fixed%20IP-192.168.1.250%3A3000-059669?style=flat-square)](#fixed-local-ip-1921681250-setup)
 [![License](https://img.shields.io/badge/License-MIT-334155?style=flat-square)](#license--credits)
@@ -82,11 +82,11 @@ Download prebuilt packages from [**GitHub Releases**](https://github.com/umyanga
 
 | Component | Target Device | Package File | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Main Host App** | Windows 10 / 11 | `DragonGroup-LocalBridge-LAN-1.2.1-win-x64-Setup.exe` | Runs the central LAN server, vault, folders, IPP/AirPrint & tray UI |
-| **Main Host App** | Linux (Debian / Ubuntu) | `DragonGroup-LocalBridge-LAN-1.2.1-linux-amd64.deb` | System-wide Linux Host package with CUPS support |
-| **Main Host App** | Linux (Any Distro) | `DragonGroup-LocalBridge-LAN-1.2.1-linux-x86_64.AppImage` | Portable Linux Host executable with 1-click self-update |
-| **Main Host App** | macOS (Apple Silicon / Intel) | `DragonGroup-LocalBridge-LAN-1.2.1-mac-*.dmg` | Drag-and-drop macOS Host application bundle |
-| **Windows Print Agent** | Client Windows PCs | `DragonGroup-LocalBridge-PrintAgent-1.2.1-win-x64-Setup.exe` | **Tray installer** that shares client PC USB/driver printers to Host |
+| **Main Host App** | Windows 10 / 11 | `DragonGroup-LocalBridge-LAN-1.2.2-win-x64-Setup.exe` | Runs the central LAN server, vault, folders, IPP/AirPrint & tray UI |
+| **Main Host App** | Linux (Debian / Ubuntu) | `DragonGroup-LocalBridge-LAN-1.2.2-linux-amd64.deb` | System-wide Linux Host package with CUPS support |
+| **Main Host App** | Linux (Any Distro) | `DragonGroup-LocalBridge-LAN-1.2.2-linux-x86_64.AppImage` | Portable Linux Host executable with 1-click self-update |
+| **Main Host App** | macOS (Apple Silicon / Intel) | `DragonGroup-LocalBridge-LAN-1.2.2-mac-*.dmg` | Drag-and-drop macOS Host application bundle |
+| **Windows Print Agent** | Client Windows PCs | `DragonGroup-LocalBridge-PrintAgent-1.2.2-win-x64-Setup.exe` | **Tray installer** that shares client PC USB/driver printers to Host |
 | **Android App** | Android Phones & Tablets | `DragonGroup-LocalBridge-LAN.apk` | Native Android file sender, LAN scanner, and print hub |
 | **iPad / iPhone** | iOS 14+ / iPadOS 14+ | *Zero Install (Built-in AirPrint + Safari PWA)* | Native **Share → Print** discovery & web app |
 
@@ -122,11 +122,11 @@ npm run dev
 
 ## Windows Client Print Agent (`.exe`) — Install & Build Guide
 
-Client Windows PCs with USB or local driver printers **do not need `.bat` files or Node.js**. Install the standalone **`DragonGroup-LocalBridge-PrintAgent-1.2.1-win-x64-Setup.exe`** tray software once:
+Client Windows PCs with USB or local driver printers **do not need `.bat` files or Node.js**. Install the standalone **`DragonGroup-LocalBridge-PrintAgent-1.2.2-win-x64-Setup.exe`** tray software once:
 
 ### How to Download & Install on Client Windows PCs
 1. Open the Main Host dashboard → **Printers & Queue** → click **Download Print Agent (.exe)** *(served directly from the Host via local build or GitHub Host Relay)*, or grab it from **GitHub Releases**.
-2. Run **`DragonGroup-LocalBridge-PrintAgent-1.2.1-win-x64-Setup.exe`** and complete the Setup Wizard.
+2. Run **`DragonGroup-LocalBridge-PrintAgent-1.2.2-win-x64-Setup.exe`** and complete the Setup Wizard.
 3. On first launch (and automatically in the System Tray on every future Windows sign-in):
    - **Main Host Server URL** defaults to **`http://192.168.1.250:3000`**.
    - If your Host uses a different IP, update it and click **Save & Connect** (or click **Use 192.168.1.250** to reset).
@@ -143,7 +143,7 @@ build-win-agent.bat
 ```
 Your compiled setup wizard is output to:
 ```text
-windows-print-agent\release\DragonGroup-LocalBridge-PrintAgent-1.2.1-win-x64-Setup.exe
+windows-print-agent\release\DragonGroup-LocalBridge-PrintAgent-1.2.2-win-x64-Setup.exe
 ```
 > **Automatic Host Detection:** Once compiled into `windows-print-agent\release\`, the Main Host server automatically detects and serves that `.exe` to client PCs clicking **Download Print Agent (.exe)**—even on completely offline LANs. *(Or let GitHub Actions compile and attach it automatically via CI!)*
 
@@ -189,8 +189,8 @@ DragonGroup LocalBridge LAN defaults its Fixed Local IP preset to **`192.168.1.2
 ### GitHub Actions Automated Multi-OS Pipeline
 Go to **GitHub → Actions → Build Desktop Installers & Release → Run workflow**, or push a release tag:
 ```bash
-git tag v1.2.1
-git push origin v1.2.1
+git tag v1.2.2
+git push origin v1.2.2
 ```
 GitHub Actions builds all 5 artifacts in parallel (`ubuntu-latest`, `macos-latest`, `windows-latest`, Windows Print Agent `.exe`, and Android `.apk`) and attaches them to the GitHub Release automatically.
 

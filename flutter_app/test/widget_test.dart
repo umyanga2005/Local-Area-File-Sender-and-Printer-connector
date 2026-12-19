@@ -39,11 +39,11 @@ void main() {
   test('immutable system branding and owner constants', () {
     expect(kSystemBrandName, 'DragonGroup LocalBridge LAN');
     expect(kSystemOwner, 'PPGIAU Karunarathna');
-    expect(kAppVersion, '1.2.1');
+    expect(kAppVersion, '1.2.2');
   });
 
   test('ApkUpdateService.compareSemver detects newer tags', () {
-    expect(ApkUpdateService.compareSemver('1.2.0', 'v1.2.1'), 1);
+    expect(ApkUpdateService.compareSemver('1.2.1', 'v1.2.2'), 1);
     expect(ApkUpdateService.compareSemver('1.2.0', 'v1.2.0'), 0);
     expect(ApkUpdateService.compareSemver('1.2.0', '1.1.9'), -1);
   });
