@@ -1255,8 +1255,9 @@ export async function applyGitHubUpdate(
     );
 
     const liveOverlayDir = path.resolve(UPDATES_DIR, 'live-overlay');
-    fs.rmSync(liveOverlayDir, { recursive: true, force: true });
-    const count = extractSafeTarGzSubtree(tarGz, liveOverlayDir, [
+    const stagingOverlayDir = path.resolve(UPDATES_DIR, 'live-overlay.staging');
+    fs.rmSync(stagingOverlayDir, { recursive: true, force: true });
+    const count = extractSafeTarGzSubtree(tarGz, stagingOverlayDir, [
       'dist',
       'public',
       'USER_GUIDE.md',
@@ -1264,8 +1265,21 @@ export async function applyGitHubUpdate(
       'APPLE_AIRPRINT_GUIDE.md',
     ]);
 
-    const overlayDist = path.resolve(liveOverlayDir, 'dist');
-    if (count > 0 && fs.existsSync(path.resolve(overlayDist, 'index.html'))) {
+    const stagingDist = path.resolve(stagingOverlayDir, 'dist');
+    const stagingIndex = path.resolve(stagingDist, 'index.html');
+    const stagingAssets = path.resolve(stagingDist, 'assets');
+    const hasValidIndex =
+      fs.existsSync(stagingIndex) &&
+      fs.statSync(stagingIndex).isFile() &&
+      /<(html|!doctype|div)/i.test(fs.readFileSync(stagingIndex, 'utf8'));
+    const hasAssets =
+      fs.existsSync(stagingAssets) &&
+      fs.statSync(stagingAssets).isDirectory() &&
+      fs.readdirSync(stagingAssets).length > 0;
+
+    if (count > 0 && hasValidIndex && hasAssets) {
+      fs.rmSync(liveOverlayDir, { recursive: true, force: true });
+      fs.renameSync(stagingOverlayDir, liveOverlayDir);
       setStatus(
         {
           state: 'restarting',
@@ -1280,6 +1294,7 @@ export async function applyGitHubUpdate(
       return;
     }
 
+    fs.rmSync(stagingOverlayDir, { recursive: true, force: true });
     updateInProgress = false;
     setStatus(
       {

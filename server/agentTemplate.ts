@@ -28,6 +28,7 @@ const AGENT_PROTOCOL_VERSION = 2;
 function parseArgs(argv) {
   const out = {
     server: ${JSON.stringify(defaultServerUrl)},
+    fallbackUrls: [],
     token: '',
     name: os.hostname(),
     extraPrinters: [],
@@ -36,7 +37,12 @@ function parseArgs(argv) {
   };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--server' && argv[i + 1]) out.server = argv[++i];
-    else if (argv[i] === '--token' && argv[i + 1]) out.token = argv[++i];
+    else if (argv[i] === '--fallback' && argv[i + 1]) {
+      for (const item of argv[++i].split(',')) {
+        const clean = item.trim();
+        if (clean) out.fallbackUrls.push(clean);
+      }
+    } else if (argv[i] === '--token' && argv[i + 1]) out.token = argv[++i];
     else if (argv[i] === '--name' && argv[i + 1]) out.name = argv[++i];
     else if (argv[i] === '--no-remote-browse') out.remoteBrowseEnabled = false;
     else if (argv[i] === '--printer' && argv[i + 1]) {
@@ -54,6 +60,66 @@ function parseArgs(argv) {
 }
 
 const config = parseArgs(process.argv);
+let candidateUrlIndex = 0;
+let consecutiveFailCount = 0;
+
+function getCandidateServerUrls() {
+  const out = [];
+  const seen = new Set();
+  for (const raw of [config.server, ...(config.fallbackUrls || [])]) {
+    try {
+      const u = new URL(String(raw || '').trim());
+      const origin = u.protocol + '//' + u.host;
+      if (!seen.has(origin)) {
+        seen.add(origin);
+        out.push(origin);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return out.length > 0 ? out : [config.server];
+}
+
+function refreshFallbackUrlsFromHost(origin) {
+  return new Promise((resolve) => {
+    try {
+      const parsed = new URL('/api/lan-urls', origin);
+      const transport = parsed.protocol === 'https:' ? https : http;
+      const headers = {};
+      if (config.token) {
+        headers['x-pairing-token'] = config.token;
+        headers.Authorization = 'Bearer ' + config.token;
+      }
+      const req = transport.get(parsed, { headers, timeout: 4000, rejectUnauthorized: false }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            resolve();
+            return;
+          }
+          try {
+            const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            if (Array.isArray(payload && payload.fallbackUrls)) {
+              config.fallbackUrls = payload.fallbackUrls.filter((u) => typeof u === 'string' && u !== config.server);
+            }
+          } catch {
+            // ignore parse error
+          }
+          resolve();
+        });
+      });
+      req.on('error', () => resolve());
+      req.on('timeout', () => {
+        req.destroy();
+        resolve();
+      });
+    } catch {
+      resolve();
+    }
+  });
+}
 
 function expandUserPath(rawPath) {
   const trimmed = String(rawPath || '').trim();
@@ -741,6 +807,8 @@ function connectAgent() {
   let reconnectScheduled = false;
   let printerTimer = null;
   let pingTimer = null;
+  const candidates = getCandidateServerUrls();
+  const activeOrigin = candidates[candidateUrlIndex % candidates.length] || config.server;
   const cleanupAndRetry = () => {
     if (printerTimer) {
       clearInterval(printerTimer);
@@ -752,7 +820,15 @@ function connectAgent() {
     }
     if (reconnectScheduled) return;
     reconnectScheduled = true;
-    console.log('Host unavailable or disconnected. Reconnecting in 3s...');
+    consecutiveFailCount += 1;
+    const nextCandidates = getCandidateServerUrls();
+    if (nextCandidates.length > 1 && consecutiveFailCount >= 2) {
+      candidateUrlIndex = (candidateUrlIndex + 1) % nextCandidates.length;
+      consecutiveFailCount = 0;
+      console.log('Switching to fallback host URL:', nextCandidates[candidateUrlIndex]);
+    } else {
+      console.log('Host unavailable or disconnected. Reconnecting in 3s...');
+    }
     setTimeout(connectAgent, 3000);
   };
 
@@ -761,7 +837,7 @@ function connectAgent() {
   let port = 80;
   let socket;
   try {
-    baseUrl = new URL(config.server);
+    baseUrl = new URL(activeOrigin);
     isTls = baseUrl.protocol === 'https:';
     port = Number(baseUrl.port) || (isTls ? 443 : 80);
     socket = isTls
@@ -855,9 +931,11 @@ function connectAgent() {
         return;
       }
       handshakeDone = true;
+      consecutiveFailCount = 0;
+      void refreshFallbackUrlsFromHost(activeOrigin);
       const printers = await discoverLocalDriverPrinters();
       const shares = discoverCliShares();
-      console.log('Connected to', config.server);
+      console.log('Connected to', activeOrigin);
       logPrinters(printers);
       logShares(shares);
 
@@ -947,7 +1025,7 @@ function connectAgent() {
             });
             let tempFile = '';
             try {
-              const targetUrl = new URL(msg.downloadPath, config.server).toString();
+              const targetUrl = new URL(msg.downloadPath, activeOrigin).toString();
               tempFile = await downloadFileToTemp(targetUrl, msg.fileName);
               const detail = await printLocalFile(tempFile, msg);
               console.log('Printed:', msg.fileName);
@@ -1021,7 +1099,7 @@ function connectAgent() {
                   msg.relativePath || '',
                   'file'
                 );
-                const relayUrl = new URL(msg.relayPath, config.server).toString();
+                const relayUrl = new URL(msg.relayPath, activeOrigin).toString();
                 try {
                   await streamFileToRelay(resolved.targetReal, resolved.stat.size, relayUrl);
                 } catch (relayErr) {

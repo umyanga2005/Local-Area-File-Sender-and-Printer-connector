@@ -43,17 +43,23 @@ const TAB_LABELS: Record<WorkspaceTab, string> = {
 export default function App() {
   const {
     connectionState,
+    reconnectAttempt,
     latencyMs,
     deviceName,
     renameDevice,
     snapshot,
     security,
     updateStatus,
+    diagnostics,
+    diagnosticsLoading,
+    browserProbe,
     uploads,
     bannerError,
     clearBannerError,
     getAuthHeaders,
     unlockWithPin,
+    retryConnectionNow,
+    runConnectionDiagnostics,
     uploadFiles,
     pauseUpload,
     resumeUpload,
@@ -681,16 +687,40 @@ export default function App() {
           {connectionState === 'reconnecting' && (
             <div
               role="status"
-              className="px-4 py-3 bg-amber-950/50 border border-amber-800/70 rounded-xl flex items-center justify-between gap-3 text-sm text-amber-200"
+              className="px-4 py-3 bg-amber-950/50 border border-amber-800/70 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-amber-200"
             >
-              <div className="flex items-center gap-2">
-                <Wifi className="w-4 h-4 shrink-0 text-amber-400" />
-                <span>
-                  {isUpdatingNow || updateStatus?.state === 'restarting'
-                    ? 'Server is restarting after update. Reconnecting automatically...'
-                    : 'Local network connection interrupted. Automatically reconnecting and resyncing workspace...'}
-                </span>
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <Wifi className="w-4 h-4 shrink-0 text-amber-400 mt-0.5 sm:mt-0" />
+                <div className="min-w-0 space-y-1">
+                  <div>
+                    {isUpdatingNow || updateStatus?.state === 'restarting'
+                      ? 'Server is restarting after update. Reconnecting automatically...'
+                      : `Local network connection interrupted. Automatically retrying${reconnectAttempt > 0 ? ` (attempt #${reconnectAttempt})` : ''}...`}
+                  </div>
+                  {(snapshot?.fallbackLanUrls?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-amber-100/90">
+                      <span>Try alternate host URL:</span>
+                      {snapshot!.fallbackLanUrls!.slice(0, 3).map((alt) => (
+                        <a
+                          key={`retry-alt-${alt.url}`}
+                          href={alt.url}
+                          className="font-mono underline hover:text-white"
+                        >
+                          {alt.url}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => void retryConnectionNow()}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-100 bg-amber-900/60 hover:bg-amber-900 border border-amber-700/70 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Now</span>
+              </button>
             </div>
           )}
 
@@ -829,9 +859,14 @@ export default function App() {
           {isHostClient && activeTab === 'access' && security && (
             <LanAccessView
               networkInterfaces={networkInterfaces}
+              fallbackLanUrls={snapshot?.fallbackLanUrls}
               hostHostname={snapshot?.hostHostname || 'localhost'}
               hostPlatform={snapshot?.hostPlatform || 'node'}
               security={security}
+              diagnostics={diagnostics}
+              diagnosticsLoading={diagnosticsLoading}
+              browserProbe={browserProbe}
+              onRunDiagnostics={runConnectionDiagnostics}
               onUpdatePin={updatePinConfig}
               onUpdateSettings={updateWorkspaceSettings}
               onUpdateFixedIp={updateFixedIpConfig}

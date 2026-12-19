@@ -298,6 +298,7 @@ function downloadFileToTemp(urlString, fileName, pairingToken) {
 export function createPrintAgentController(initialConfig, onStateChange) {
   let config = {
     serverUrl: initialConfig?.serverUrl || 'http://192.168.1.250:3000',
+    fallbackUrls: Array.isArray(initialConfig?.fallbackUrls) ? initialConfig.fallbackUrls : [],
     pairingToken: initialConfig?.pairingToken || '',
     deviceName: initialConfig?.deviceName || os.hostname(),
     paused: Boolean(initialConfig?.paused),
@@ -305,6 +306,8 @@ export function createPrintAgentController(initialConfig, onStateChange) {
 
   let state = {
     status: config.paused ? 'paused' : 'connecting',
+    activeServerUrl: config.serverUrl,
+    discoveredFallbackUrls: [...config.fallbackUrls],
     detail: config.paused
       ? 'Printer sharing paused.'
       : `Connecting to ${config.serverUrl}...`,
@@ -320,6 +323,67 @@ export function createPrintAgentController(initialConfig, onStateChange) {
   let pingTimer = null;
   let generation = 0;
   let stopped = false;
+  let urlCandidateIndex = 0;
+  let consecutiveAttemptsOnCurrentUrl = 0;
+
+  const getCandidateUrls = () => {
+    const rawList = [config.serverUrl, ...(config.fallbackUrls || [])];
+    const dedup = [];
+    const seen = new Set();
+    for (const raw of rawList) {
+      try {
+        const parsed = new URL(String(raw || '').trim());
+        const origin = `${parsed.protocol}//${parsed.host}`;
+        if (!seen.has(origin)) {
+          seen.add(origin);
+          dedup.push(origin);
+        }
+      } catch {
+        // skip invalid fallback URL
+      }
+    }
+    return dedup.length > 0 ? dedup : [config.serverUrl];
+  };
+
+  const fetchLanFallbackUrls = (baseOrigin) =>
+    new Promise((resolve) => {
+      try {
+        const target = new URL('/api/lan-urls', baseOrigin);
+        const client = target.protocol === 'https:' ? https : http;
+        const headers = {};
+        if (config.pairingToken) {
+          headers['x-pairing-token'] = config.pairingToken;
+          headers.Authorization = `Bearer ${config.pairingToken}`;
+        }
+        const req = client.get(
+          target,
+          { headers, timeout: 4000, rejectUnauthorized: false },
+          (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+              if (res.statusCode !== 200) {
+                resolve(null);
+                return;
+              }
+              try {
+                const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                resolve(Array.isArray(parsed?.fallbackUrls) ? parsed.fallbackUrls : null);
+              } catch {
+                resolve(null);
+              }
+            });
+          }
+        );
+        req.on('error', () => resolve(null));
+        req.on('timeout', () => {
+          req.destroy();
+          resolve(null);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
 
   const notify = (patch) => {
     state = { ...state, ...patch };
@@ -372,11 +436,14 @@ export function createPrintAgentController(initialConfig, onStateChange) {
       return;
     }
 
+    const candidates = getCandidateUrls();
+    const selectedOrigin = candidates[urlCandidateIndex % candidates.length] || config.serverUrl;
+
     let baseUrl;
     let isTls = false;
     let port = 80;
     try {
-      baseUrl = new URL(config.serverUrl);
+      baseUrl = new URL(selectedOrigin);
       isTls = baseUrl.protocol === 'https:';
       port = Number(baseUrl.port) || (isTls ? 443 : 80);
     } catch {
@@ -390,7 +457,11 @@ export function createPrintAgentController(initialConfig, onStateChange) {
 
     notify({
       status: 'connecting',
-      detail: `Connecting to ${baseUrl.origin}...`,
+      activeServerUrl: selectedOrigin,
+      detail:
+        candidates.length > 1 && urlCandidateIndex % candidates.length !== 0
+          ? `Trying fallback Host ${baseUrl.origin}...`
+          : `Connecting to ${baseUrl.origin}...`,
     });
 
     const socket = isTls
@@ -407,13 +478,28 @@ export function createPrintAgentController(initialConfig, onStateChange) {
       if (stopped || gen !== generation || config.paused || reconnectScheduled) return;
       reconnectScheduled = true;
       closeActiveSocket();
+      consecutiveAttemptsOnCurrentUrl += 1;
+      const latestCandidates = getCandidateUrls();
+      if (latestCandidates.length > 1 && consecutiveAttemptsOnCurrentUrl >= 2) {
+        urlCandidateIndex = (urlCandidateIndex + 1) % latestCandidates.length;
+        consecutiveAttemptsOnCurrentUrl = 0;
+      }
+      const nextUrl = latestCandidates[urlCandidateIndex % latestCandidates.length] || selectedOrigin;
+      let nextHostLabel = baseUrl.host;
+      try {
+        nextHostLabel = new URL(nextUrl).host;
+      } catch {
+        // keep baseUrl.host
+      }
       notify({
         status: state.status === 'auth-error' ? 'auth-error' : 'waiting-host',
         lastError: reason || null,
         detail:
           state.status === 'auth-error'
             ? reason || 'Host PIN or Pairing Token rejected. Open Settings to update token.'
-            : `Waiting for Host at ${baseUrl.host} · Retrying every 4s...`,
+            : latestCandidates.length > 1
+              ? `Waiting for Host · Next try ${nextHostLabel} in 4s...`
+              : `Waiting for Host at ${baseUrl.host} · Retrying every 4s...`,
       });
       reconnectTimer = setTimeout(() => {
         connectInternal(gen);
@@ -471,12 +557,23 @@ export function createPrintAgentController(initialConfig, onStateChange) {
           return;
         }
         handshakeDone = true;
+        consecutiveAttemptsOnCurrentUrl = 0;
+
+        void fetchLanFallbackUrls(selectedOrigin).then((discovered) => {
+          if (stopped || gen !== generation || !Array.isArray(discovered) || discovered.length === 0) {
+            return;
+          }
+          const filtered = discovered.filter((u) => typeof u === 'string' && u !== config.serverUrl);
+          config.fallbackUrls = filtered;
+          notify({ discoveredFallbackUrls: filtered });
+        });
 
         const printers = await discoverLocalDriverPrinters(config.deviceName);
         if (gen !== generation) return;
 
         notify({
           status: 'connected',
+          activeServerUrl: selectedOrigin,
           lastConnectedAt: new Date().toISOString(),
           lastError: null,
           printers,
@@ -561,7 +658,7 @@ export function createPrintAgentController(initialConfig, onStateChange) {
               });
               let tempFile = '';
               try {
-                const targetUrl = new URL(msg.downloadPath, config.serverUrl).toString();
+                const targetUrl = new URL(msg.downloadPath, selectedOrigin).toString();
                 tempFile = await downloadFileToTemp(targetUrl, msg.fileName, config.pairingToken);
                 const detail = await printLocalFile(tempFile, msg);
                 notify({ jobsCompleted: (state.jobsCompleted || 0) + 1 });
@@ -610,6 +707,8 @@ export function createPrintAgentController(initialConfig, onStateChange) {
     start() {
       stopped = false;
       generation += 1;
+      urlCandidateIndex = 0;
+      consecutiveAttemptsOnCurrentUrl = 0;
       void discoverLocalDriverPrinters(config.deviceName).then((printers) => {
         notify({ printers });
       });
@@ -627,6 +726,8 @@ export function createPrintAgentController(initialConfig, onStateChange) {
     },
     reconnectNow() {
       generation += 1;
+      urlCandidateIndex = 0;
+      consecutiveAttemptsOnCurrentUrl = 0;
       closeActiveSocket();
       connectInternal(generation);
     },
@@ -636,6 +737,8 @@ export function createPrintAgentController(initialConfig, onStateChange) {
         ...next,
       };
       generation += 1;
+      urlCandidateIndex = 0;
+      consecutiveAttemptsOnCurrentUrl = 0;
       closeActiveSocket();
       connectInternal(generation);
     },

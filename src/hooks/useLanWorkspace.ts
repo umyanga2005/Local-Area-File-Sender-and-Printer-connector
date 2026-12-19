@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AppUpdateStatus,
   ConnectedDevice,
+  ConnectionDiagnosticsResult,
   HostFileEntry,
   HostFsPickerResult,
   HostShare,
@@ -20,6 +21,16 @@ import type {
 import { detectClientOs, getOrCreateDeviceName } from '../utils/format.ts';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'locked';
+
+export interface BrowserProbeResult {
+  checkedAt: string;
+  origin: string;
+  apiOk: boolean;
+  webRootOk: boolean;
+  statusCode: number;
+  latencyMs: number;
+  detail: string;
+}
 
 export interface UploadTask {
   id: string;
@@ -71,6 +82,10 @@ export function useLanWorkspace() {
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
+  const [diagnostics, setDiagnostics] = useState<ConnectionDiagnosticsResult | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState<boolean>(false);
+  const [browserProbe, setBrowserProbe] = useState<BrowserProbeResult | null>(null);
 
   // Security-sensitive session token lives strictly in React memory (never localStorage)
   const tokenRef = useRef<string>('');
@@ -134,6 +149,7 @@ export function useLanWorkspace() {
 
     ws.onopen = () => {
       reconnectAttemptRef.current = 0;
+      setReconnectAttempt(0);
       ws.send(
         JSON.stringify({
           type: 'hello',
@@ -261,9 +277,10 @@ export function useLanWorkspace() {
 
       setConnectionState((prev) => (prev === 'locked' ? 'locked' : 'reconnecting'));
       const scheduleReconnect = () => {
-        const attempt = Math.min(reconnectAttemptRef.current + 1, 5);
+        const attempt = reconnectAttemptRef.current + 1;
         reconnectAttemptRef.current = attempt;
-        const delayMs = Math.min(1000 * Math.pow(1.6, attempt - 1), 5000);
+        setReconnectAttempt(attempt);
+        const delayMs = Math.min(1000 * Math.pow(1.6, Math.min(attempt, 5) - 1), 5000);
         reconnectTimerRef.current = window.setTimeout(async () => {
           if (unmountedRef.current) return;
           const canConnect = await fetchSecurityAndBootstrap();
@@ -1526,19 +1543,80 @@ export function useLanWorkspace() {
     if (data.status) setUpdateStatus(data.status);
   }, [authHeaders]);
 
+  const runConnectionDiagnostics = useCallback(async () => {
+    setDiagnosticsLoading(true);
+    try {
+      const probeStarted = performance.now();
+      const [diagRes, rootRes, healthRes] = await Promise.all([
+        fetch('/api/diagnostics/connection', { headers: authHeaders() }),
+        fetch('/', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/health', { cache: 'no-store' }).catch(() => null),
+      ]);
+      const probeLatency = Math.max(1, Math.round(performance.now() - probeStarted));
+
+      const rootHtml = rootRes ? await rootRes.text().catch(() => '') : '';
+      const webRootOk = Boolean(
+        rootRes && rootRes.ok && /<(html|!doctype|div)/i.test(rootHtml)
+      );
+      const apiOk = Boolean(healthRes && healthRes.ok);
+      setBrowserProbe({
+        checkedAt: new Date().toISOString(),
+        origin: window.location.origin,
+        apiOk,
+        webRootOk,
+        statusCode: rootRes?.status ?? 0,
+        latencyMs: probeLatency,
+        detail: webRootOk
+          ? `Browser verified GET / (HTTP ${rootRes?.status ?? 200} HTML) and /api/health in ${probeLatency}ms.`
+          : `GET / returned HTTP ${rootRes?.status ?? 0} (${rootHtml.slice(0, 80) || 'no response'}).`,
+      });
+
+      const data = await readJsonSafe<ConnectionDiagnosticsResult & { error?: string }>(
+        diagRes,
+        'Could not load LAN connection diagnostics.'
+      );
+      if (!diagRes.ok) {
+        throw new Error(data.error || 'Could not load LAN connection diagnostics.');
+      }
+      setDiagnostics(data);
+      return data;
+    } finally {
+      setDiagnosticsLoading(false);
+    }
+  }, [authHeaders]);
+
+  const retryConnectionNow = useCallback(async () => {
+    if (reconnectTimerRef.current) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptRef.current = 0;
+    setReconnectAttempt(0);
+    const ok = await fetchSecurityAndBootstrap();
+    if (ok) {
+      connectSocket();
+    }
+  }, [connectSocket, fetchSecurityAndBootstrap]);
+
   return {
     connectionState,
+    reconnectAttempt,
     latencyMs,
     deviceName,
     renameDevice,
     snapshot,
     security,
     updateStatus,
+    diagnostics,
+    diagnosticsLoading,
+    browserProbe,
     uploads,
     bannerError,
     clearBannerError: () => setBannerError(null),
     getAuthHeaders: authHeaders,
     unlockWithPin,
+    retryConnectionNow,
+    runConnectionDiagnostics,
     uploadFiles,
     pauseUpload,
     resumeUpload,

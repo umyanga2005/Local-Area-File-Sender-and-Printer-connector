@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, type Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import multer from 'multer';
@@ -12,9 +13,13 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type {
   AppUpdateStatus,
   ConnectedDevice,
+  ConnectionDiagnosticsResult,
+  DiagnosticsCheckItem,
+  FallbackLanUrlInfo,
   HostFsPickerResult,
   HostShare,
   HostShareBrowseResult,
+  PodBridgeStatusInfo,
   PrintJob,
   PrinterTarget,
   SecurityStatus,
@@ -128,9 +133,14 @@ import {
   sanitizeFilename,
   saveState,
 } from './server/storage.ts';
+import {
+  startPodCloudBridge,
+  type PodCloudBridgeHandle,
+} from './server/podCloudBridge.ts';
 
 dotenv.config();
 
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const HOST_HOSTNAME = os.hostname();
 const state = loadState(HOST_HOSTNAME);
 const PORT = Number(process.env.PORT) || state.security.fixedPort || 3000;
@@ -513,6 +523,153 @@ function stampVaultMediaToken(file: SharedFile): SharedFile {
   };
 }
 
+function sendFileAllowDotfiles(
+  res: express.Response,
+  filePath: string,
+  onError?: (err: Error) => void
+): void {
+  res.sendFile(filePath, { dotfiles: 'allow' }, (err) => {
+    if (!err) return;
+    if (onError) {
+      onError(err);
+      return;
+    }
+    if (!res.headersSent) {
+      res.status(404).json({ error: 'Requested file could not be read on host.' });
+    }
+  });
+}
+
+function buildFallbackLanUrls(): FallbackLanUrlInfo[] {
+  const pinnedIp = state.security.fixedLocalIp?.trim() || '';
+  const candidates = getLanInterfaceCandidatesSync(pinnedIp || undefined);
+  return candidates.map((c) => ({
+    name: c.name,
+    address: c.address,
+    url: `http://${c.address}:${PORT}`,
+    matchedPinned: Boolean(pinnedIp && c.address === pinnedIp),
+  }));
+}
+
+function getPreferredLanUrl(): string {
+  const pinnedIp = state.security.fixedLocalIp?.trim() || '';
+  if (pinnedIp && net.isIPv4(pinnedIp)) {
+    return `http://${pinnedIp}:${PORT}`;
+  }
+  const first = getLanInterfaceCandidatesSync()[0];
+  if (first?.address) {
+    return `http://${first.address}:${PORT}`;
+  }
+  return `http://127.0.0.1:${PORT}`;
+}
+
+function buildFirewallCommand(port: number): string {
+  if (process.platform === 'win32') {
+    return `netsh advfirewall firewall add rule name="DragonGroup LocalBridge (${port})" dir=in action=allow protocol=TCP localport=${port}`;
+  }
+  if (process.platform === 'darwin') {
+    return `Allow DragonGroup LocalBridge LAN in System Settings -> Network -> Firewall (TCP port ${port})`;
+  }
+  return `sudo ufw allow ${port}/tcp`;
+}
+
+interface VerifiedWebRootResult {
+  distDir: string | null;
+  indexHtmlPath: string | null;
+  isOverlay: boolean;
+  overlayInvalidReason?: string;
+  assetsCount: number;
+  candidatesChecked: Array<{ dir: string; valid: boolean; reason?: string }>;
+}
+
+function inspectDistCandidate(
+  dir: string,
+  requireAssets = false
+): { valid: boolean; assetsCount: number; reason?: string } {
+  try {
+    if (!dir || !fs.existsSync(dir)) {
+      return { valid: false, assetsCount: 0, reason: 'directory does not exist' };
+    }
+    const indexPath = path.resolve(dir, 'index.html');
+    if (!fs.existsSync(indexPath) || !fs.statSync(indexPath).isFile()) {
+      return { valid: false, assetsCount: 0, reason: 'index.html missing' };
+    }
+    const html = fs.readFileSync(indexPath, 'utf8');
+    if (html.length < 40 || !/<(html|!doctype|div)/i.test(html)) {
+      return { valid: false, assetsCount: 0, reason: 'index.html invalid or empty' };
+    }
+    const assetsDir = path.resolve(dir, 'assets');
+    const assetsCount =
+      fs.existsSync(assetsDir) && fs.statSync(assetsDir).isDirectory()
+        ? fs.readdirSync(assetsDir).length
+        : 0;
+    if (requireAssets && assetsCount === 0) {
+      return { valid: false, assetsCount: 0, reason: 'assets/ directory missing or empty' };
+    }
+    return { valid: true, assetsCount };
+  } catch (err) {
+    return {
+      valid: false,
+      assetsCount: 0,
+      reason: err instanceof Error ? err.message : 'unreadable directory',
+    };
+  }
+}
+
+function resolveVerifiedWebRoot(): VerifiedWebRootResult {
+  const overlayDist = path.resolve(UPDATES_DIR, 'live-overlay', 'dist');
+  const rawCandidates = [
+    { dir: overlayDist, isOverlay: true },
+    ...(process.env.LOCALBRIDGE_WEB_ROOT
+      ? [{ dir: path.resolve(process.env.LOCALBRIDGE_WEB_ROOT), isOverlay: false }]
+      : []),
+    ...(process.env.LOCALBRIDGE_RESOURCES_DIR
+      ? [
+          {
+            dir: path.resolve(process.env.LOCALBRIDGE_RESOURCES_DIR, 'dist'),
+            isOverlay: false,
+          },
+        ]
+      : []),
+    { dir: path.resolve(MODULE_DIR, 'dist'), isOverlay: false },
+    { dir: path.resolve(process.cwd(), 'dist'), isOverlay: false },
+  ];
+
+  const seen = new Set<string>();
+  const candidatesChecked: Array<{ dir: string; valid: boolean; reason?: string }> = [];
+  let overlayInvalidReason: string | undefined;
+
+  for (const item of rawCandidates) {
+    const resolved = path.resolve(item.dir);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    const check = inspectDistCandidate(resolved, item.isOverlay);
+    candidatesChecked.push({ dir: resolved, valid: check.valid, reason: check.reason });
+    if (item.isOverlay && !check.valid && fs.existsSync(path.resolve(UPDATES_DIR, 'live-overlay'))) {
+      overlayInvalidReason = check.reason || 'incomplete overlay';
+    }
+    if (check.valid) {
+      return {
+        distDir: resolved,
+        indexHtmlPath: path.resolve(resolved, 'index.html'),
+        isOverlay: item.isOverlay,
+        overlayInvalidReason,
+        assetsCount: check.assetsCount,
+        candidatesChecked,
+      };
+    }
+  }
+
+  return {
+    distDir: null,
+    indexHtmlPath: null,
+    isOverlay: false,
+    overlayInvalidReason,
+    assetsCount: 0,
+    candidatesChecked,
+  };
+}
+
 async function buildSnapshot(
   authenticated: boolean,
   isHostClient: boolean
@@ -528,6 +685,7 @@ async function buildSnapshot(
     printers: buildAllPrinters(),
     printJobs: state.printJobs,
     networkInterfaces,
+    fallbackLanUrls: isHostClient ? buildFallbackLanUrls() : [],
     hostPlatform: process.platform,
     hostHostname: HOST_HOSTNAME,
     osSpoolerAvailable,
@@ -852,6 +1010,8 @@ async function startServer(): Promise<void> {
   await syncRawGatewayListeners();
   await syncMdnsServices();
 
+  let podBridge: PodCloudBridgeHandle | null = null;
+
   interface PendingBridgeRpc {
     resolve: (value: unknown) => void;
     reject: (err: Error) => void;
@@ -1068,7 +1228,208 @@ async function startServer(): Promise<void> {
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, hostname: HOST_HOSTNAME, port: PORT });
+    res.json({ ok: true, hostname: HOST_HOSTNAME, port: PORT, version: getCurrentAppVersion() });
+  });
+
+  // Safe LAN URL list for Print Agents & remote clients (supports automatic fallback failover)
+  app.get('/api/lan-urls', requireAuthOrAgent, (_req, res) => {
+    const fallbackLanUrls = buildFallbackLanUrls();
+    res.json({
+      preferredUrl: getPreferredLanUrl(),
+      fallbackUrls: fallbackLanUrls.map((item) => item.url),
+      interfaces: fallbackLanUrls,
+    });
+  });
+
+  // POD Cloud Bridge status (never exposes secrets)
+  app.get('/api/pod-bridge/status', requireAuth, (_req, res) => {
+    const enabled = String(process.env.POD_CLOUD_BRIDGE_ENABLED ?? 'true').toLowerCase() !== 'false';
+    const bridgeStatus = podBridge?.getStatus() ?? {
+      connected: false,
+      cloudUrl: (process.env.POD_CLOUD_URL || 'https://podapi.dragongrouplk.com').trim().replace(/\/+$/, ''),
+      lastError: enabled ? 'Initializing' : 'Disabled',
+    };
+    res.json({
+      enabled,
+      ...bridgeStatus,
+    } satisfies PodBridgeStatusInfo);
+  });
+
+  // Comprehensive LAN Connection Diagnostics & Self-Test
+  app.get('/api/diagnostics/connection', requireAuth, async (_req, res) => {
+    const webRootInfo = resolveVerifiedWebRoot();
+    const isProdRuntime = process.env.NODE_ENV === 'production';
+    const mode: ConnectionDiagnosticsResult['mode'] = isProdRuntime
+      ? webRootInfo.distDir
+        ? 'production'
+        : 'missing-web-root'
+      : 'vite-dev';
+
+    const fallbackLanUrls = buildFallbackLanUrls();
+    const fixedStatus = computeFixedIpStatus(
+      state.security,
+      PORT,
+      activeBindHost,
+      activeBindWarning
+    );
+    const mdns = mdnsResponder.getStatus();
+    const podEnabled =
+      String(process.env.POD_CLOUD_BRIDGE_ENABLED ?? 'true').toLowerCase() !== 'false';
+    const podRaw = podBridge?.getStatus() ?? {
+      connected: false,
+      cloudUrl: (process.env.POD_CLOUD_URL || 'https://podapi.dragongrouplk.com')
+        .trim()
+        .replace(/\/+$/, ''),
+      lastError: podEnabled ? 'Not initialized' : 'Disabled',
+    };
+    const podBridgeInfo: PodBridgeStatusInfo = {
+      enabled: podEnabled,
+      ...podRaw,
+    };
+
+    const probeLocalHttpRoot = (): Promise<{ ok: boolean; statusCode: number; detail: string }> =>
+      new Promise((resolve) => {
+        const probeReq = http.get(`http://127.0.0.1:${PORT}/`, { timeout: 2500 }, (probeRes) => {
+          const chunks: Buffer[] = [];
+          let total = 0;
+          probeRes.on('data', (chunk: Buffer) => {
+            if (total < 8192) {
+              chunks.push(chunk);
+              total += chunk.length;
+            }
+          });
+          probeRes.on('end', () => {
+            const snippet = Buffer.concat(chunks).toString('utf8');
+            const isHtml = /<(html|!doctype|div)/i.test(snippet);
+            if (probeRes.statusCode === 200 && isHtml) {
+              resolve({
+                ok: true,
+                statusCode: 200,
+                detail: `HTTP 200 HTML served cleanly (${snippet.length}+ bytes verified).`,
+              });
+            } else {
+              resolve({
+                ok: false,
+                statusCode: probeRes.statusCode || 500,
+                detail: `Returned HTTP ${probeRes.statusCode || 500}: ${snippet.slice(0, 120) || 'non-HTML payload'}`,
+              });
+            }
+          });
+        });
+        probeReq.on('error', (err) =>
+          resolve({ ok: false, statusCode: 0, detail: err.message || 'Loopback probe failed' })
+        );
+        probeReq.on('timeout', () => {
+          probeReq.destroy();
+          resolve({ ok: false, statusCode: 0, detail: 'Loopback root check timed out' });
+        });
+      });
+
+    const localRootProbe = await probeLocalHttpRoot();
+    const checks: DiagnosticsCheckItem[] = [
+      {
+        id: 'web-root',
+        label: 'Web UI Root Bundle (/)',
+        status:
+          mode === 'vite-dev'
+            ? 'pass'
+            : webRootInfo.distDir && localRootProbe.ok
+              ? 'pass'
+              : 'fail',
+        detail:
+          mode === 'vite-dev'
+            ? 'Running Vite dev middleware with LAN host support.'
+            : webRootInfo.distDir
+              ? `Serving ${webRootInfo.isOverlay ? 'live-overlay' : 'bundled'} dist (${webRootInfo.assetsCount} asset files) with dotfile-safe paths.`
+              : `No valid dist/index.html found (${webRootInfo.candidatesChecked.map((c) => `${c.dir}: ${c.reason}`).join('; ')}).`,
+        hint:
+          webRootInfo.overlayInvalidReason
+            ? `Ignored incomplete live-overlay (${webRootInfo.overlayInvalidReason}).`
+            : !localRootProbe.ok
+              ? localRootProbe.detail
+              : undefined,
+      },
+      {
+        id: 'http-root-probe',
+        label: 'Remote Browser Main Page Test (GET /)',
+        status: localRootProbe.ok ? 'pass' : 'fail',
+        detail: localRootProbe.detail,
+        hint: localRootProbe.ok
+          ? undefined
+          : 'Restart LocalBridge LAN or reinstall latest desktop build if / returns Not Found.',
+      },
+      {
+        id: 'bind-ip',
+        label: 'LAN Listener & Fixed IP Binding',
+        status: fixedStatus.ipMismatch ? 'warn' : 'pass',
+        detail:
+          activeBindHost === '0.0.0.0'
+            ? `Listening on all interfaces (0.0.0.0:${PORT}).`
+            : `Strictly bound to ${activeBindHost}:${PORT} (+ 127.0.0.1:${PORT} host loopback).`,
+        hint: fixedStatus.bindWarning || (fixedStatus.ipMismatch ? `Configured ${fixedStatus.configuredIp} not detected on adapters right now.` : undefined),
+      },
+      {
+        id: 'fallback-urls',
+        label: 'LAN Interfaces & Fallback URLs',
+        status: fallbackLanUrls.length > 0 ? 'pass' : 'warn',
+        detail:
+          fallbackLanUrls.length > 0
+            ? `${fallbackLanUrls.length} active LAN interface${fallbackLanUrls.length === 1 ? '' : 's'} ready (${fallbackLanUrls.map((u) => u.url).join(', ')}).`
+            : 'No external IPv4 LAN interface detected. Check Wi-Fi or Ethernet connection.',
+        hint:
+          fallbackLanUrls.length > 0
+            ? `If remote browsers time out, allow TCP port ${PORT} in host firewall: ${buildFirewallCommand(PORT)}`
+            : undefined,
+      },
+      {
+        id: 'mdns-airprint',
+        label: 'mDNS & AirPrint Discovery',
+        status: mdns.active || ippPort631Active ? 'pass' : 'warn',
+        detail: `mDNS: ${mdns.active ? mdns.hostname : 'inactive'} · IPP port 631: ${ippPort631Active ? 'active' : `shared via port ${PORT}`}`,
+      },
+      {
+        id: 'pod-bridge',
+        label: 'POD Cloud Print Bridge',
+        status: !podBridgeInfo.enabled
+          ? 'warn'
+          : podBridgeInfo.connected
+            ? 'pass'
+            : 'warn',
+        detail: !podBridgeInfo.enabled
+          ? 'Disabled via POD_CLOUD_BRIDGE_ENABLED=false.'
+          : podBridgeInfo.connected
+            ? `Connected to ${podBridgeInfo.cloudUrl} (${buildAllPrinters().length} printer(s) synced).`
+            : `Reconnecting to ${podBridgeInfo.cloudUrl}${podBridgeInfo.lastError ? ` (${podBridgeInfo.lastError})` : '...'}.`,
+      },
+    ];
+
+    const payload: ConnectionDiagnosticsResult = {
+      checkedAt: new Date().toISOString(),
+      hostname: HOST_HOSTNAME,
+      platform: process.platform,
+      appVersion: getCurrentAppVersion(),
+      mode,
+      webRoot: webRootInfo.distDir,
+      webRootHealthy: mode === 'vite-dev' ? localRootProbe.ok : Boolean(webRootInfo.distDir && localRootProbe.ok),
+      overlayActive: webRootInfo.isOverlay,
+      overlayInvalidReason: webRootInfo.overlayInvalidReason,
+      assetsCount: webRootInfo.assetsCount,
+      port: PORT,
+      activeBindHost,
+      configuredFixedIp: fixedStatus.configuredIp,
+      strictBind: fixedStatus.strictBind,
+      ipMismatch: fixedStatus.ipMismatch,
+      bindWarning: fixedStatus.bindWarning,
+      preferredLanUrl: getPreferredLanUrl(),
+      fallbackLanUrls,
+      ippPort631Active,
+      mdnsActive: mdns.active,
+      mdnsHostname: mdns.hostname,
+      podBridge: podBridgeInfo,
+      firewallCommand: buildFirewallCommand(PORT),
+      checks,
+    };
+    res.json(payload);
   });
 
   // Safe non-secret version & update summary for Desktop Tray and connected agents
@@ -1696,7 +2057,7 @@ async function startServer(): Promise<void> {
     if (inline) {
       res.setHeader('Cache-Control', 'private, max-age=300');
     }
-    res.sendFile(resolved);
+    sendFileAllowDotfiles(res, resolved);
   });
 
   app.delete('/api/files/:id', requireAuth, async (req, res) => {
@@ -2129,7 +2490,7 @@ async function startServer(): Promise<void> {
       if (inline) {
         res.setHeader('Cache-Control', 'private, max-age=300');
       }
-      res.sendFile(targetReal);
+      sendFileAllowDotfiles(res, targetReal);
     } catch (err) {
       res.status(404).json({
         error: err instanceof Error ? err.message : 'Host file not found.',
@@ -2284,6 +2645,7 @@ async function startServer(): Promise<void> {
     await syncMdnsServices();
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
+    podBridge?.syncPrinters();
     res.json({
       printers,
       osSpoolerAvailable,
@@ -2427,6 +2789,7 @@ async function startServer(): Promise<void> {
     saveState(state);
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
+    podBridge?.syncPrinters();
     res.status(201).json({ printer, printers });
   });
 
@@ -2441,6 +2804,7 @@ async function startServer(): Promise<void> {
       printer.status = reachable ? 'ready' : 'offline';
       saveState(state);
       broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
+      podBridge?.syncPrinters();
     }
     res.json({ printer });
   });
@@ -2459,6 +2823,7 @@ async function startServer(): Promise<void> {
     await syncMdnsServices();
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
+    podBridge?.syncPrinters();
     res.json({ printers });
   });
 
@@ -2506,6 +2871,7 @@ async function startServer(): Promise<void> {
     await syncMdnsServices();
     const printers = buildAllPrinters();
     broadcast({ type: 'printers:updated', printers });
+    podBridge?.syncPrinters();
     const updated = printers.find((p) => p.id === printer.id);
     res.json({ printer: updated, printers });
   });
@@ -2606,7 +2972,7 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Spool file expired or not found.' });
       return;
     }
-    res.sendFile(resolved);
+    sendFileAllowDotfiles(res, resolved);
   });
 
   // IPP/1.1 & IPP/2.0 System Printer Gateway (used by Acrobat Reader, Word, Chrome, Windows, macOS, Linux, Android)
@@ -3387,7 +3753,10 @@ async function startServer(): Promise<void> {
     const roots: string[] = [];
     const envRes = (process.env.LOCALBRIDGE_RESOURCES_DIR || '').trim();
     if (envRes) roots.push(path.resolve(envRes));
-    roots.push(process.cwd());
+    roots.push(MODULE_DIR);
+    if (path.resolve(process.cwd()) !== path.resolve(MODULE_DIR)) {
+      roots.push(path.resolve(process.cwd()));
+    }
     return roots;
   };
 
@@ -3479,7 +3848,7 @@ async function startServer(): Promise<void> {
           `attachment; filename="${fetched.filename.replace(/"/g, '')}"`
         );
         res.setHeader('Content-Length', String(fetched.sizeBytes));
-        res.sendFile(fetched.filePath);
+        sendFileAllowDotfiles(res, fetched.filePath);
         return;
       }
       if (localExe.path) {
@@ -3488,7 +3857,7 @@ async function startServer(): Promise<void> {
           'Content-Disposition',
           `attachment; filename="${localExe.filename.replace(/"/g, '')}"`
         );
-        res.sendFile(localExe.path);
+        sendFileAllowDotfiles(res, localExe.path);
         return;
       }
       res.status(404).json({ error: resolution.info.detail });
@@ -3549,7 +3918,7 @@ async function startServer(): Promise<void> {
       'Content-Disposition',
       `attachment; filename="${entry.downloadName}"`
     );
-    res.sendFile(resolved);
+    sendFileAllowDotfiles(res, resolved);
   });
 
   app.get('/api/docs/guide', requireAuth, (req, res) => {
@@ -3581,7 +3950,7 @@ async function startServer(): Promise<void> {
     } else {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     }
-    res.sendFile(guidePath);
+    sendFileAllowDotfiles(res, guidePath);
   });
 
   function resolvePrebuiltAndroidApk(): string | null {
@@ -3673,7 +4042,7 @@ async function startServer(): Promise<void> {
           `attachment; filename="${fetched.filename.replace(/"/g, '')}"`
         );
         res.setHeader('Content-Length', String(fetched.sizeBytes));
-        res.sendFile(fetched.filePath);
+        sendFileAllowDotfiles(res, fetched.filePath);
         return;
       }
       if (localApk.path) {
@@ -3682,7 +4051,7 @@ async function startServer(): Promise<void> {
           'Content-Disposition',
           'attachment; filename="DragonGroup-LocalBridge-LAN.apk"'
         );
-        res.sendFile(localApk.path);
+        sendFileAllowDotfiles(res, localApk.path);
         return;
       }
       res.status(404).json({ error: resolution.info.detail });
@@ -3707,7 +4076,7 @@ async function startServer(): Promise<void> {
       'Content-Disposition',
       'attachment; filename="DragonGroup-LocalBridge-LAN.apk"'
     );
-    res.sendFile(apkPath);
+    sendFileAllowDotfiles(res, apkPath);
   });
 
   app.get('/api/mobile-app/download', requireAuth, (_req, res) => {
@@ -3764,6 +4133,7 @@ async function startServer(): Promise<void> {
       if (nextSig !== lastPrinterSignature) {
         lastPrinterSignature = nextSig;
         broadcast({ type: 'printers:updated', printers });
+        podBridge?.syncPrinters();
       }
     } catch {
       // ignore transient OS spooler scan errors
@@ -3834,6 +4204,7 @@ async function startServer(): Promise<void> {
       async () => {
         shuttingDown = true;
         reconcileBindModeFn = null;
+        podBridge?.stop();
         rawGatewayManager.stopAll();
         mdnsResponder.stop();
         if (heartbeatInterval) clearInterval(heartbeatInterval);
@@ -3901,30 +4272,70 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Vite dev middleware or static production build (supports packaged bundle + live-overlay updates)
-  const overlayDist = path.resolve(UPDATES_DIR, 'live-overlay', 'dist');
-  const distCandidates = [
-    fs.existsSync(path.resolve(overlayDist, 'index.html')) ? overlayDist : '',
-    process.env.LOCALBRIDGE_WEB_ROOT ? path.resolve(process.env.LOCALBRIDGE_WEB_ROOT) : '',
-    process.env.LOCALBRIDGE_RESOURCES_DIR
-      ? path.resolve(process.env.LOCALBRIDGE_RESOURCES_DIR, 'dist')
-      : '',
-    path.resolve(process.cwd(), 'dist'),
-  ].filter(Boolean);
-  const distDir =
-    distCandidates.find((dir) => fs.existsSync(path.resolve(dir, 'index.html'))) ||
-    path.resolve(process.cwd(), 'dist');
-  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+  // Vite dev middleware or static production build (supports packaged bundle + live-overlay updates + dotfile-prefixed paths like .config / .mount_*)
+  const webRootInfo = resolveVerifiedWebRoot();
+  const isProd = process.env.NODE_ENV === 'production';
 
   if (isProd) {
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
-    });
+    if (webRootInfo.overlayInvalidReason) {
+      console.warn(
+        `[Web Root] Ignored incomplete live-overlay (${webRootInfo.overlayInvalidReason}); using fallback bundle.`
+      );
+    }
+    if (webRootInfo.distDir && webRootInfo.indexHtmlPath) {
+      const resolvedDistDir = webRootInfo.distDir;
+      console.log(`[Web Root] Serving production UI from ${resolvedDistDir}`);
+      app.use(
+        express.static(resolvedDistDir, {
+          dotfiles: 'allow',
+          index: 'index.html',
+        })
+      );
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api/') || req.path.startsWith('/ipp/')) {
+          next();
+          return;
+        }
+        res.sendFile(
+          'index.html',
+          { root: resolvedDistDir, dotfiles: 'allow' },
+          (err) => {
+            if (!err || res.headersSent) return;
+            console.error(
+              `[Web Root] Failed sending index.html from ${resolvedDistDir}:`,
+              err.message
+            );
+            res
+              .status(503)
+              .type('html')
+              .send(
+                `<!doctype html><html><body style="font-family:sans-serif;background:#060B18;color:#e2e8f0;padding:32px"><h2>DragonGroup LocalBridge LAN — Web UI Recovering</h2><p>The LAN backend API is running on ${HOST_HOSTNAME}:${PORT}, but index.html could not be served from ${resolvedDistDir}.</p><p>Try reloading in a few seconds or restart the host desktop app.</p></body></html>`
+              );
+          }
+        );
+      });
+    } else {
+      console.error(
+        '[Web Root] No valid production dist/index.html found. Candidates checked:',
+        webRootInfo.candidatesChecked
+      );
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api/') || req.path.startsWith('/ipp/')) {
+          next();
+          return;
+        }
+        res
+          .status(503)
+          .type('html')
+          .send(
+            `<!doctype html><html><body style="font-family:sans-serif;background:#060B18;color:#e2e8f0;padding:32px"><h2>DragonGroup LocalBridge LAN — Web Bundle Missing</h2><p>API server on ${HOST_HOSTNAME}:${PORT} is running, but the web UI bundle (dist/index.html) is missing or incomplete.</p><p>Reinstall or relaunch DragonGroup LocalBridge LAN on the host machine.</p></body></html>`
+          );
+      });
+    }
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, host: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -4120,6 +4531,7 @@ async function startServer(): Promise<void> {
         broadcast({ type: 'devices:updated', devices: buildConnectedDevices() });
         broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
         broadcast({ type: 'host-shares:updated', hostShares: buildHostSharesWithStatus() });
+        podBridge?.syncPrinters();
         return;
       }
 
@@ -4168,6 +4580,7 @@ async function startServer(): Promise<void> {
         await syncRawGatewayListeners();
         await syncMdnsServices();
         broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
+        podBridge?.syncPrinters();
         return;
       }
 
@@ -4307,6 +4720,7 @@ async function startServer(): Promise<void> {
           void syncMdnsServices();
           broadcast({ type: 'printers:updated', printers: buildAllPrinters() });
           broadcast({ type: 'host-shares:updated', hostShares: buildHostSharesWithStatus() });
+          podBridge?.syncPrinters();
         }
       }
     });
@@ -4538,6 +4952,37 @@ async function startServer(): Promise<void> {
 
   await reconcileBindMode('startup');
 
+  podBridge = startPodCloudBridge({
+    getLanUrl: getPreferredLanUrl,
+    getPrinters: buildAllPrinters,
+    resolveSpoolPath,
+    dispatchBarcodePdf: ({
+      printer,
+      filePath,
+      spoolName,
+      fileName,
+      fileSizeBytes,
+      copies,
+      orientation,
+      submittedBy,
+    }) => {
+      enqueueAndDispatchPrintJob({
+        printer,
+        filePath,
+        jobFileId: `pod:${spoolName}`,
+        jobFileName: fileName,
+        jobFileSize: fileSizeBytes,
+        submittedBy,
+        copies,
+        orientation,
+        duplex: 'simplex',
+        colorMode: 'monochrome',
+        spoolName,
+        cleanupLocalAfterDispatch: true,
+      });
+    },
+  });
+
   // Watch network interfaces every 5s so Strict Bind automatically locks onto 192.168.1.250 once Wi-Fi connects
   bindWatchInterval = setInterval(() => {
     void reconcileBindMode('adapter-watch');
@@ -4553,6 +4998,7 @@ async function startServer(): Promise<void> {
     } catch {
       // ignore flush failure
     }
+    podBridge?.stop();
     rawGatewayManager.stopAll();
     mdnsResponder.stop();
     if (heartbeatInterval) clearInterval(heartbeatInterval);

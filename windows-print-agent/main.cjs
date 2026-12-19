@@ -211,6 +211,9 @@ function loadConfig() {
   if (parsed) {
     const recovered = {
       serverUrl: parsed.serverUrl || DEFAULT_SERVER_URL,
+      fallbackUrls: Array.isArray(parsed.fallbackUrls)
+        ? parsed.fallbackUrls.filter((u) => typeof u === 'string')
+        : [],
       pairingToken: typeof parsed.pairingToken === 'string' ? parsed.pairingToken : '',
       deviceName:
         typeof parsed.deviceName === 'string' && parsed.deviceName.trim()
@@ -235,6 +238,7 @@ function loadConfig() {
 
   const initial = {
     serverUrl: DEFAULT_SERVER_URL,
+    fallbackUrls: [],
     pairingToken: '',
     deviceName: os.hostname(),
     autoStartAtLogin: true,
@@ -399,7 +403,8 @@ async function checkHostForAgentUpdates(manualTrigger = false) {
     };
     pushStateToWindow();
 
-    const statusUrl = new URL('/api/agent/windows-exe-status', agentConfig.serverUrl).toString();
+    const activeOrigin = latestAgentState?.activeServerUrl || agentConfig.serverUrl;
+    const statusUrl = new URL('/api/agent/windows-exe-status', activeOrigin).toString();
     const info = await requestJsonFromHost(statusUrl, agentConfig.pairingToken);
     const candidateVer = String(info?.latestVersion || info?.hostVersion || '').trim();
 
@@ -462,7 +467,7 @@ async function checkHostForAgentUpdates(manualTrigger = false) {
 
     const safeVer = candidateVer.replace(/[^a-zA-Z0-9._-]/g, '_');
     const installerPath = path.join(os.tmpdir(), `DragonGroup-PrintAgent-Update-${safeVer}.exe`);
-    const exeUrl = new URL('/api/agent/windows-exe', agentConfig.serverUrl).toString();
+    const exeUrl = new URL('/api/agent/windows-exe', activeOrigin).toString();
     await downloadExeFromHost(exeUrl, agentConfig.pairingToken, installerPath);
 
     const stat = fs.statSync(installerPath);
@@ -760,12 +765,21 @@ if (!gotLock) {
     agentController = createPrintAgentController(
       {
         serverUrl: agentConfig.serverUrl,
+        fallbackUrls: agentConfig.fallbackUrls,
         pairingToken: agentConfig.pairingToken,
         deviceName: agentConfig.deviceName,
         paused: agentConfig.paused,
       },
       (nextState) => {
         latestAgentState = nextState;
+        if (
+          Array.isArray(nextState?.discoveredFallbackUrls) &&
+          JSON.stringify(nextState.discoveredFallbackUrls) !==
+            JSON.stringify(agentConfig.fallbackUrls || [])
+        ) {
+          agentConfig.fallbackUrls = nextState.discoveredFallbackUrls;
+          saveConfig(agentConfig);
+        }
         updateTrayDisplay();
         pushStateToWindow();
 

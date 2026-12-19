@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Check,
   Copy,
@@ -7,18 +8,30 @@ import {
   Lock,
   Network,
   QrCode,
+  RefreshCw,
   Server,
   Shield,
   Smartphone,
   Unlock,
 } from 'lucide-react';
-import type { NetworkInterfaceInfo, SecurityStatus } from '../types.ts';
+import type { BrowserProbeResult } from '../hooks/useLanWorkspace.ts';
+import type {
+  ConnectionDiagnosticsResult,
+  FallbackLanUrlInfo,
+  NetworkInterfaceInfo,
+  SecurityStatus,
+} from '../types.ts';
 
 interface LanAccessViewProps {
   networkInterfaces: NetworkInterfaceInfo[];
+  fallbackLanUrls?: FallbackLanUrlInfo[];
   hostHostname: string;
   hostPlatform: string;
   security: SecurityStatus;
+  diagnostics: ConnectionDiagnosticsResult | null;
+  diagnosticsLoading: boolean;
+  browserProbe: BrowserProbeResult | null;
+  onRunDiagnostics: () => Promise<ConnectionDiagnosticsResult>;
   onUpdatePin: (enabled: boolean, pin?: string) => Promise<void>;
   onUpdateSettings: (hostDisplayName: string, maxFileSizeMb: number) => Promise<void>;
   onUpdateFixedIp: (payload: {
@@ -42,9 +55,14 @@ const IPV4_REGEX =
 
 export function LanAccessView({
   networkInterfaces,
+  fallbackLanUrls = [],
   hostHostname,
   hostPlatform,
   security,
+  diagnostics,
+  diagnosticsLoading,
+  browserProbe,
+  onRunDiagnostics,
   onUpdatePin,
   onUpdateSettings,
   onUpdateFixedIp,
@@ -52,6 +70,7 @@ export function LanAccessView({
   onOpenAndroidModal,
 }: LanAccessViewProps) {
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
   const [newPin, setNewPin] = useState('');
   const [pinSaving, setPinSaving] = useState(false);
   const [pinMessage, setPinMessage] = useState<string | null>(null);
@@ -86,6 +105,23 @@ export function LanAccessView({
     security.strictBindFixedIp,
     security.fixedIpStatus?.configuredPort,
   ]);
+
+  useEffect(() => {
+    if (!diagnostics && !diagnosticsLoading) {
+      void onRunDiagnostics().catch(() => {});
+    }
+  }, [diagnostics, diagnosticsLoading, onRunDiagnostics]);
+
+  const handleRunDiagnostics = async () => {
+    setDiagError(null);
+    try {
+      await onRunDiagnostics();
+    } catch (err) {
+      setDiagError(
+        err instanceof Error ? err.message : 'Could not run connection diagnostics.'
+      );
+    }
+  };
 
   const copyText = async (url: string) => {
     try {
@@ -335,6 +371,194 @@ export function LanAccessView({
               );
             })}
           </div>
+        )}
+
+        {(diagnostics?.fallbackLanUrls || fallbackLanUrls).length > 0 && (
+          <div className="pt-4 border-t border-[#1E3054] space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+              <div className="text-xs font-medium text-slate-200">
+                Fallback Host URLs (Auto-Retry Ready for Remote PCs &amp; Print Agents)
+              </div>
+              <div className="text-xs text-slate-400">
+                Use an alternate address below if one Wi-Fi or Ethernet IP changes.
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {(diagnostics?.fallbackLanUrls || fallbackLanUrls).map((alt) => (
+                <div
+                  key={`fallback-${alt.name}-${alt.address}`}
+                  className="bg-[#081020] border border-[#1E3054] rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-slate-400">
+                      <span className="font-mono text-slate-200">{alt.name}</span>
+                      {alt.matchedPinned && (
+                        <span className="text-emerald-400 font-medium"> · Primary Pinned</span>
+                      )}
+                    </div>
+                    <div className="text-xs sm:text-sm font-mono tabular-nums text-slate-100 truncate">
+                      {alt.url}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(alt.url)}
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {copiedUrl === alt.url ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedUrl === alt.url ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Built-in LAN Connection Diagnostics & Self-Test */}
+      <div className="bg-[#0D182E] border border-[#1E3054] rounded-xl p-4 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-blue-400 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-50">
+                LAN Connection Diagnostics &amp; Self-Test
+              </h3>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-300 mt-1">
+              Verifies remote browser HTML serving (<code className="font-mono text-xs">/</code>),
+              API health, strict IP binding, fallback interfaces, AirPrint/mDNS, and POD Cloud
+              Bridge status.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            {diagnostics && (
+              <span
+                className={`text-xs font-medium whitespace-nowrap ${
+                  diagnostics.checks.some((c) => c.status === 'fail')
+                    ? 'text-red-400'
+                    : diagnostics.checks.some((c) => c.status === 'warn')
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                }`}
+              >
+                {diagnostics.checks.some((c) => c.status === 'fail')
+                  ? 'Issue Detected'
+                  : diagnostics.checks.some((c) => c.status === 'warn')
+                    ? 'Attention Needed'
+                    : 'All Checks Passing'}
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={diagnosticsLoading}
+              onClick={() => void handleRunDiagnostics()}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${diagnosticsLoading ? 'animate-spin' : ''}`}
+              />
+              <span>{diagnosticsLoading ? 'Testing...' : 'Run Connection Test'}</span>
+            </button>
+          </div>
+        </div>
+
+        {diagError && (
+          <div className="px-3.5 py-2.5 text-xs text-red-200 bg-red-950/60 border border-red-900/70 rounded-lg">
+            {diagError}
+          </div>
+        )}
+
+        {browserProbe && (
+          <div className="bg-[#081020] border border-[#1E3054] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <div className="font-medium text-slate-100">
+                Browser Origin Probe ({browserProbe.origin})
+              </div>
+              <div className="text-slate-300 mt-0.5">{browserProbe.detail}</div>
+            </div>
+            <div className="flex items-center gap-3 font-mono tabular-nums shrink-0 whitespace-nowrap">
+              <span className={browserProbe.webRootOk ? 'text-emerald-400' : 'text-red-400'}>
+                GET / {browserProbe.webRootOk ? 'Pass' : 'Fail'}
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className={browserProbe.apiOk ? 'text-emerald-400' : 'text-red-400'}>
+                /api/health {browserProbe.apiOk ? 'Pass' : 'Fail'}
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-300">{browserProbe.latencyMs}ms</span>
+            </div>
+          </div>
+        )}
+
+        {diagnostics && (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {diagnostics.checks.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-[#081020] border border-[#1E3054] rounded-lg p-3.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-100">
+                      {item.label}
+                    </span>
+                    <span
+                      className={`text-xs font-mono font-medium shrink-0 ${
+                        item.status === 'pass'
+                          ? 'text-emerald-400'
+                          : item.status === 'warn'
+                            ? 'text-amber-400'
+                            : 'text-red-400'
+                      }`}
+                    >
+                      {item.status === 'pass'
+                        ? 'Pass'
+                        : item.status === 'warn'
+                          ? 'Warn'
+                          : 'Fail'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-300 break-words">{item.detail}</div>
+                  {item.hint && (
+                    <div className="text-[11px] text-amber-300/90 break-words">
+                      {item.hint}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-[#081020] border border-[#1E3054] rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-slate-200">
+                  Host Firewall Allow Rule (Port{' '}
+                  <span className="font-mono tabular-nums">{diagnostics.port}</span>)
+                </div>
+                <div className="text-xs font-mono text-slate-300 mt-0.5 break-all">
+                  {diagnostics.firewallCommand}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyText(diagnostics.firewallCommand)}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                {copiedUrl === diagnostics.firewallCommand ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {copiedUrl === diagnostics.firewallCommand ? 'Copied Rule' : 'Copy Command'}
+                </span>
+              </button>
+            </div>
+          </>
         )}
       </div>
 

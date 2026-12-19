@@ -129,7 +129,16 @@ if (fs.existsSync(agentReleaseDir)) {
 }
 
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-const runtimeNames = ['dotenv', 'express', 'multer', 'qrcode', 'ws'];
+const runtimeNames = [
+  'bwip-js',
+  'dotenv',
+  'express',
+  'multer',
+  'pdfkit',
+  'qrcode',
+  'socket.io-client',
+  'ws',
+];
 const runtimeDeps = {};
 for (const name of runtimeNames) {
   if (rootPkg.dependencies?.[name]) {

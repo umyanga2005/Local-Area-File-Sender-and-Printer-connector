@@ -143,6 +143,39 @@ function repairVolatileCaches(includeGpuCache = true) {
   }
 }
 
+function repairBrokenWebOverlay() {
+  try {
+    const updatesDir = path.join(USER_DATA_DIR, 'updates');
+    const stagingDir = path.join(updatesDir, 'live-overlay.staging');
+    if (fs.existsSync(stagingDir)) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
+    const overlayDir = path.join(updatesDir, 'live-overlay');
+    if (!fs.existsSync(overlayDir)) return false;
+
+    const indexPath = path.join(overlayDir, 'dist', 'index.html');
+    const assetsDir = path.join(overlayDir, 'dist', 'assets');
+    let valid = false;
+    if (fs.existsSync(indexPath) && fs.statSync(indexPath).isFile()) {
+      const html = fs.readFileSync(indexPath, 'utf8');
+      const hasHtmlMarker = /<(html|!doctype|div)/i.test(html);
+      const hasAssets =
+        fs.existsSync(assetsDir) &&
+        fs.statSync(assetsDir).isDirectory() &&
+        fs.readdirSync(assetsDir).length > 0;
+      valid = hasHtmlMarker && hasAssets;
+    }
+    if (!valid) {
+      fs.rmSync(overlayDir, { recursive: true, force: true });
+      appendMainLog('WARN', 'Removed incomplete live-overlay web bundle so bundled dist/ is used.');
+      return true;
+    }
+  } catch (err) {
+    appendMainLog('WARN', `Overlay repair check failed: ${err?.message || err}`);
+  }
+  return false;
+}
+
 function readRecentCrashes(windowMs = 10 * 60 * 1000) {
   const cutoff = Date.now() - windowMs;
   const parsed = tryReadJsonFile(CRASH_HISTORY_FILE);
@@ -179,6 +212,8 @@ function checkAndPrepareDirtyShutdownRecovery() {
       // ignore
     }
   }
+
+  repairBrokenWebOverlay();
 
   if (hadUncleanShutdown) {
     appendMainLog('WARN', 'Detected unclean PC shutdown or crash on previous session; running silent auto-repair.');
@@ -340,6 +375,35 @@ function checkHealth() {
   });
 }
 
+function checkWebUiHealth() {
+  return new Promise((resolve) => {
+    const req = http.get(`${APP_URL}/`, { timeout: 2000 }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        resolve(false);
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        if (total < 8192) {
+          chunks.push(chunk);
+          total += chunk.length;
+        }
+      });
+      res.on('end', () => {
+        const snippet = Buffer.concat(chunks).toString('utf8');
+        resolve(/<(html|!doctype|div)/i.test(snippet));
+      });
+    });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
 function fetchUpdateSummary() {
   return new Promise((resolve) => {
     const req = http.get(`${APP_URL}/api/updates/summary`, { timeout: 2000 }, (res) => {
@@ -389,7 +453,8 @@ async function refreshTrayUpdateStatus() {
 async function waitForBackend(timeoutMs = 25000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
-    if (await checkHealth()) {
+    const [apiOk, webOk] = await Promise.all([checkHealth(), checkWebUiHealth()]);
+    if (apiOk && webOk) {
       return true;
     }
     if (spawnOwnedServer && serverExitCode !== null && !serverProcess) {
@@ -496,12 +561,20 @@ async function restartBackendWithSelfRepair(reason) {
 async function startBackendIfNeeded() {
   const alreadyRunning = await checkHealth();
   if (alreadyRunning) {
+    const webOk = await checkWebUiHealth();
+    if (!webOk) {
+      appendMainLog(
+        'WARN',
+        `Existing listener on port ${PORT} responded on /api/health but failed web-root GET / check.`
+      );
+    }
     spawnOwnedServer = false;
     consecutiveHealthFailures = 0;
     return true;
   }
 
   repairStateFromBackupIfCorrupt();
+  repairBrokenWebOverlay();
 
   const resourcesRoot = getResourcesRoot();
   const serverEntry = path.join(resourcesRoot, 'server.mjs');

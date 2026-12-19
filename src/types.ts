@@ -267,6 +267,55 @@ export interface HostFsPickerResult {
   directories: Array<{ name: string; fullPath: string }>;
 }
 
+export interface FallbackLanUrlInfo {
+  name: string;
+  address: string;
+  url: string;
+  matchedPinned: boolean;
+}
+
+export interface DiagnosticsCheckItem {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+  hint?: string;
+}
+
+export interface PodBridgeStatusInfo {
+  enabled: boolean;
+  connected: boolean;
+  cloudUrl: string;
+  lastError: string | null;
+}
+
+export interface ConnectionDiagnosticsResult {
+  checkedAt: string;
+  hostname: string;
+  platform: string;
+  appVersion: string;
+  mode: 'production' | 'vite-dev' | 'missing-web-root';
+  webRoot: string | null;
+  webRootHealthy: boolean;
+  overlayActive: boolean;
+  overlayInvalidReason?: string;
+  assetsCount: number;
+  port: number;
+  activeBindHost: string;
+  configuredFixedIp?: string;
+  strictBind: boolean;
+  ipMismatch: boolean;
+  bindWarning?: string;
+  preferredLanUrl: string;
+  fallbackLanUrls: FallbackLanUrlInfo[];
+  ippPort631Active: boolean;
+  mdnsActive: boolean;
+  mdnsHostname?: string;
+  podBridge: PodBridgeStatusInfo;
+  firewallCommand: string;
+  checks: DiagnosticsCheckItem[];
+}
+
 export interface WorkspaceSnapshot {
   files: SharedFile[];
   hostShares: HostShare[];
@@ -274,6 +323,7 @@ export interface WorkspaceSnapshot {
   printers: PrinterTarget[];
   printJobs: PrintJob[];
   networkInterfaces: NetworkInterfaceInfo[];
+  fallbackLanUrls?: FallbackLanUrlInfo[];
   hostPlatform: string;
   hostHostname: string;
   osSpoolerAvailable: boolean;
