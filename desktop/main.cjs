@@ -11,7 +11,7 @@ const {
   powerMonitor,
   shell,
 } = require('electron');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -21,6 +21,7 @@ const path = require('node:path');
 const USER_DATA_DIR = app.getPath('userData');
 const MAIN_LOG_FILE = path.join(USER_DATA_DIR, 'desktop-main.log');
 const RUNTIME_LOCK_FILE = path.join(USER_DATA_DIR, '.session-running.json');
+const SERVER_PID_FILE = path.join(USER_DATA_DIR, '.server-pid.json');
 const CRASH_HISTORY_FILE = path.join(USER_DATA_DIR, '.crash-history.json');
 
 function appendMainLog(level, message) {
@@ -237,6 +238,131 @@ function clearSessionMarker() {
   }
 }
 
+function writeServerPidMarker(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  writeAtomicJsonWithBackup(SERVER_PID_FILE, {
+    pid,
+    port: PORT,
+    startedAt: new Date().toISOString(),
+  });
+}
+
+function readServerPidMarker() {
+  const parsed = tryReadJsonFile(SERVER_PID_FILE);
+  if (!parsed) return null;
+  const pid = Number(parsed.pid);
+  const port = Number(parsed.port);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  return { pid, port: Number.isInteger(port) ? port : null };
+}
+
+function clearServerPidMarker() {
+  try {
+    if (fs.existsSync(SERVER_PID_FILE)) fs.unlinkSync(SERVER_PID_FILE);
+  } catch {
+    // ignore
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === 'EPERM';
+  }
+}
+
+function findPidsListeningOnPort(targetPort) {
+  const pids = new Set();
+  const portNum = Number(targetPort);
+  if (!Number.isInteger(portNum) || portNum <= 0 || portNum > 65535) return [];
+
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `@(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique) -join ','`,
+        ],
+        { timeout: 4000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      for (const token of out.split(',')) {
+        const pid = Number(token.trim());
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+          pids.add(pid);
+        }
+      }
+    } catch {
+      // ignore lookup failures
+    }
+    return Array.from(pids);
+  }
+
+  // macOS & Linux: try lsof first, then ss (Linux)
+  try {
+    const out = execFileSync('lsof', ['-nP', `-iTCP:${portNum}`, '-sTCP:LISTEN', '-t'], {
+      timeout: 3000,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of out.split(/\r?\n/)) {
+      const pid = Number(line.trim());
+      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+        pids.add(pid);
+      }
+    }
+  } catch {
+    // lsof may not be installed on minimal Linux systems
+  }
+
+  if (pids.size === 0 && process.platform === 'linux') {
+    try {
+      const out = execFileSync('ss', ['-ltnp', `sport = :${portNum}`], {
+        timeout: 3000,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      for (const match of out.matchAll(/pid=(\d+)/g)) {
+        const pid = Number(match[1]);
+        if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+          pids.add(pid);
+        }
+      }
+    } catch {
+      // ignore lookup failures
+    }
+  }
+
+  return Array.from(pids);
+}
+
+function terminatePidSafely(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 'SIGTERM');
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ESRCH') return true;
+    return false;
+  }
+}
+
+function forceKillPidSafely(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 'SIGKILL');
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ESRCH') return true;
+    return false;
+  }
+}
+
 checkAndPrepareDirtyShutdownRecovery();
 
 function resolveInitialPort() {
@@ -361,18 +487,110 @@ function getResourcesRoot() {
   return path.join(__dirname, 'app-bundle');
 }
 
-function checkHealth() {
+function inspectLocalBridgeHealth() {
   return new Promise((resolve) => {
     const req = http.get(`${APP_URL}/api/health`, { timeout: 1500 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
+      const chunks = [];
+      let total = 0;
+      res.on('data', (chunk) => {
+        if (total < 4096) {
+          chunks.push(chunk);
+          total += chunk.length;
+        }
+      });
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          resolve({ ok: false, isLocalBridge: false });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const isLocalBridge = Boolean(
+            parsed &&
+              parsed.ok === true &&
+              typeof parsed.version === 'string' &&
+              typeof parsed.hostname === 'string'
+          );
+          resolve({
+            ok: true,
+            isLocalBridge,
+            version: isLocalBridge ? parsed.version : undefined,
+            hostname: isLocalBridge ? parsed.hostname : undefined,
+          });
+        } catch {
+          resolve({ ok: true, isLocalBridge: false });
+        }
+      });
     });
-    req.on('error', () => resolve(false));
+    req.on('error', () => resolve({ ok: false, isLocalBridge: false }));
     req.on('timeout', () => {
       req.destroy();
-      resolve(false);
+      resolve({ ok: false, isLocalBridge: false });
     });
   });
+}
+
+async function checkHealth() {
+  const result = await inspectLocalBridgeHealth();
+  return result.ok;
+}
+
+async function waitForPortRelease(timeoutMs = 5000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const health = await inspectLocalBridgeHealth();
+    if (!health.ok) return true;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
+async function stopStaleLocalBridgeBackend(healthInfo) {
+  const candidatePids = new Set();
+  const marker = readServerPidMarker();
+  if (marker && (marker.port === null || marker.port === PORT) && marker.pid !== process.pid) {
+    candidatePids.add(marker.pid);
+  }
+  if (healthInfo?.isLocalBridge) {
+    for (const pid of findPidsListeningOnPort(PORT)) {
+      candidatePids.add(pid);
+    }
+  }
+
+  if (candidatePids.size === 0) {
+    appendMainLog(
+      'WARN',
+      `No removable PID found for stale LocalBridge listener on port ${PORT}.`
+    );
+    return false;
+  }
+
+  appendMainLog(
+    'WARN',
+    `Stopping stale LocalBridge backend on port ${PORT} (PIDs: ${Array.from(candidatePids).join(', ')}, version: ${healthInfo?.version || 'unknown'}) because GET / failed.`
+  );
+
+  for (const pid of candidatePids) {
+    terminatePidSafely(pid);
+  }
+
+  if (await waitForPortRelease(3000)) {
+    clearServerPidMarker();
+    return true;
+  }
+
+  // Force kill only remaining verified PIDs if SIGTERM did not free the port
+  for (const pid of candidatePids) {
+    if (isPidAlive(pid)) {
+      forceKillPidSafely(pid);
+    }
+  }
+
+  const freed = await waitForPortRelease(2500);
+  if (freed) {
+    clearServerPidMarker();
+  }
+  return freed;
 }
 
 function checkWebUiHealth() {
@@ -559,18 +777,39 @@ async function restartBackendWithSelfRepair(reason) {
 }
 
 async function startBackendIfNeeded() {
-  const alreadyRunning = await checkHealth();
-  if (alreadyRunning) {
-    const webOk = await checkWebUiHealth();
+  const existingHealth = await inspectLocalBridgeHealth();
+  if (existingHealth.ok) {
+    let webOk = await checkWebUiHealth();
     if (!webOk) {
-      appendMainLog(
-        'WARN',
-        `Existing listener on port ${PORT} responded on /api/health but failed web-root GET / check.`
+      // Brief grace retry so we never terminate a backend that is still initializing
+      await new Promise((r) => setTimeout(r, 1200));
+      webOk = await checkWebUiHealth();
+    }
+
+    if (webOk) {
+      spawnOwnedServer = false;
+      consecutiveHealthFailures = 0;
+      return true;
+    }
+
+    appendMainLog(
+      'WARN',
+      `Existing listener on port ${PORT} responded on /api/health (isLocalBridge=${existingHealth.isLocalBridge}) but failed web-root GET / check.`
+    );
+
+    if (!existingHealth.isLocalBridge) {
+      throw new Error(
+        `Port ${PORT} is currently occupied by another application that does not serve the LocalBridge LAN web UI. Stop that service or change the host port, then relaunch.`
       );
     }
-    spawnOwnedServer = false;
-    consecutiveHealthFailures = 0;
-    return true;
+
+    const stopped = await stopStaleLocalBridgeBackend(existingHealth);
+    if (!stopped) {
+      throw new Error(
+        `A stale LocalBridge LAN backend (v${existingHealth.version || 'unknown'}) is still holding port ${PORT} and could not be stopped automatically. Quit any older LocalBridge process on port ${PORT} and relaunch.`
+      );
+    }
+    appendMainLog('INFO', `Stale backend on port ${PORT} cleared; spawning fresh bundled server.`);
   }
 
   repairStateFromBackupIfCorrupt();
@@ -625,6 +864,9 @@ async function startBackendIfNeeded() {
     stdio: ['ignore', logFd, logFd],
   });
   serverProcess = spawnedChild;
+  if (spawnedChild.pid) {
+    writeServerPidMarker(spawnedChild.pid);
+  }
 
   spawnedChild.on('exit', (code, signal) => {
     try {
@@ -634,6 +876,7 @@ async function startBackendIfNeeded() {
     }
     if (serverProcess === spawnedChild) {
       serverProcess = null;
+      clearServerPidMarker();
     }
     serverExitCode = typeof code === 'number' ? code : -1;
 
@@ -663,15 +906,19 @@ function startWatchdogs() {
   if (healthWatchdogTimer) clearInterval(healthWatchdogTimer);
   healthWatchdogTimer = setInterval(async () => {
     if (isQuitting || backendRestartInProgress || !spawnOwnedServer) return;
-    const healthy = await checkHealth();
-    if (healthy) {
+    const [apiOk, webOk] = await Promise.all([checkHealth(), checkWebUiHealth()]);
+    if (apiOk && webOk) {
       consecutiveHealthFailures = 0;
       return;
     }
     consecutiveHealthFailures += 1;
     if (consecutiveHealthFailures >= 2) {
-      appendMainLog('WARN', 'Backend failed consecutive health probes; initiating silent restart.');
-      void restartBackendWithSelfRepair('health-watchdog');
+      const reason = !apiOk ? 'health-watchdog' : 'web-root-watchdog';
+      appendMainLog(
+        'WARN',
+        `Backend failed consecutive watchdog probes (apiOk=${apiOk}, webOk=${webOk}); initiating silent restart.`
+      );
+      void restartBackendWithSelfRepair(reason);
     }
   }, 20_000);
 
@@ -855,6 +1102,7 @@ function performGracefulShutdown() {
     updatePollTimer = null;
   }
   clearSessionMarker();
+  clearServerPidMarker();
   if (spawnOwnedServer && serverProcess) {
     try {
       serverProcess.kill('SIGTERM');

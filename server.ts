@@ -1287,45 +1287,68 @@ async function startServer(): Promise<void> {
       ...podRaw,
     };
 
-    const probeLocalHttpRoot = (): Promise<{ ok: boolean; statusCode: number; detail: string }> =>
+    const probeHttpRoot = (
+      targetHost: string
+    ): Promise<{ ok: boolean; statusCode: number; detail: string }> =>
       new Promise((resolve) => {
-        const probeReq = http.get(`http://127.0.0.1:${PORT}/`, { timeout: 2500 }, (probeRes) => {
-          const chunks: Buffer[] = [];
-          let total = 0;
-          probeRes.on('data', (chunk: Buffer) => {
-            if (total < 8192) {
-              chunks.push(chunk);
-              total += chunk.length;
-            }
-          });
-          probeRes.on('end', () => {
-            const snippet = Buffer.concat(chunks).toString('utf8');
-            const isHtml = /<(html|!doctype|div)/i.test(snippet);
-            if (probeRes.statusCode === 200 && isHtml) {
-              resolve({
-                ok: true,
-                statusCode: 200,
-                detail: `HTTP 200 HTML served cleanly (${snippet.length}+ bytes verified).`,
-              });
-            } else {
-              resolve({
-                ok: false,
-                statusCode: probeRes.statusCode || 500,
-                detail: `Returned HTTP ${probeRes.statusCode || 500}: ${snippet.slice(0, 120) || 'non-HTML payload'}`,
-              });
-            }
-          });
-        });
+        const probeReq = http.get(
+          `http://${targetHost}:${PORT}/`,
+          { timeout: 2500 },
+          (probeRes) => {
+            const chunks: Buffer[] = [];
+            let total = 0;
+            probeRes.on('data', (chunk: Buffer) => {
+              if (total < 8192) {
+                chunks.push(chunk);
+                total += chunk.length;
+              }
+            });
+            probeRes.on('end', () => {
+              const snippet = Buffer.concat(chunks).toString('utf8');
+              const isHtml = /<(html|!doctype|div)/i.test(snippet);
+              if (probeRes.statusCode === 200 && isHtml) {
+                resolve({
+                  ok: true,
+                  statusCode: 200,
+                  detail: `HTTP 200 HTML served cleanly from ${targetHost}:${PORT} (${snippet.length}+ bytes verified).`,
+                });
+              } else {
+                resolve({
+                  ok: false,
+                  statusCode: probeRes.statusCode || 500,
+                  detail: `${targetHost}:${PORT} returned HTTP ${probeRes.statusCode || 500}: ${snippet.slice(0, 120) || 'non-HTML payload'}`,
+                });
+              }
+            });
+          }
+        );
         probeReq.on('error', (err) =>
-          resolve({ ok: false, statusCode: 0, detail: err.message || 'Loopback probe failed' })
+          resolve({
+            ok: false,
+            statusCode: 0,
+            detail: `${targetHost}:${PORT} probe failed: ${err.message || 'unknown error'}`,
+          })
         );
         probeReq.on('timeout', () => {
           probeReq.destroy();
-          resolve({ ok: false, statusCode: 0, detail: 'Loopback root check timed out' });
+          resolve({
+            ok: false,
+            statusCode: 0,
+            detail: `${targetHost}:${PORT} root check timed out`,
+          });
         });
       });
 
-    const localRootProbe = await probeLocalHttpRoot();
+    const localRootProbe = await probeHttpRoot('127.0.0.1');
+    const lanRootProbe =
+      activeBindHost !== '0.0.0.0' && activeBindHost !== '127.0.0.1'
+        ? await probeHttpRoot(activeBindHost)
+        : null;
+    const allRootProbesOk = localRootProbe.ok && (lanRootProbe ? lanRootProbe.ok : true);
+    const combinedRootDetail = lanRootProbe
+      ? `Loopback: ${localRootProbe.detail} · Pinned LAN (${activeBindHost}): ${lanRootProbe.detail}`
+      : localRootProbe.detail;
+
     const checks: DiagnosticsCheckItem[] = [
       {
         id: 'web-root',
@@ -1333,30 +1356,30 @@ async function startServer(): Promise<void> {
         status:
           mode === 'vite-dev'
             ? 'pass'
-            : webRootInfo.distDir && localRootProbe.ok
+            : webRootInfo.distDir && allRootProbesOk
               ? 'pass'
               : 'fail',
         detail:
           mode === 'vite-dev'
             ? 'Running Vite dev middleware with LAN host support.'
             : webRootInfo.distDir
-              ? `Serving ${webRootInfo.isOverlay ? 'live-overlay' : 'bundled'} dist (${webRootInfo.assetsCount} asset files) with dotfile-safe paths.`
+              ? `Serving ${webRootInfo.isOverlay ? 'live-overlay' : 'bundled'} dist (${webRootInfo.assetsCount} asset files) with direct HTML fallback.`
               : `No valid dist/index.html found (${webRootInfo.candidatesChecked.map((c) => `${c.dir}: ${c.reason}`).join('; ')}).`,
         hint:
           webRootInfo.overlayInvalidReason
             ? `Ignored incomplete live-overlay (${webRootInfo.overlayInvalidReason}).`
-            : !localRootProbe.ok
-              ? localRootProbe.detail
+            : !allRootProbesOk
+              ? combinedRootDetail
               : undefined,
       },
       {
         id: 'http-root-probe',
         label: 'Remote Browser Main Page Test (GET /)',
-        status: localRootProbe.ok ? 'pass' : 'fail',
-        detail: localRootProbe.detail,
-        hint: localRootProbe.ok
+        status: allRootProbesOk ? 'pass' : 'fail',
+        detail: combinedRootDetail,
+        hint: allRootProbesOk
           ? undefined
-          : 'Restart LocalBridge LAN or reinstall latest desktop build if / returns Not Found.',
+          : 'Restart LocalBridge LAN or reinstall latest desktop build if / fails on loopback or the pinned LAN IP.',
       },
       {
         id: 'bind-ip',
@@ -1410,7 +1433,10 @@ async function startServer(): Promise<void> {
       appVersion: getCurrentAppVersion(),
       mode,
       webRoot: webRootInfo.distDir,
-      webRootHealthy: mode === 'vite-dev' ? localRootProbe.ok : Boolean(webRootInfo.distDir && localRootProbe.ok),
+      webRootHealthy:
+        mode === 'vite-dev'
+          ? allRootProbesOk
+          : Boolean(webRootInfo.distDir && allRootProbesOk),
       overlayActive: webRootInfo.isOverlay,
       overlayInvalidReason: webRootInfo.overlayInvalidReason,
       assetsCount: webRootInfo.assetsCount,
@@ -4282,54 +4308,160 @@ async function startServer(): Promise<void> {
         `[Web Root] Ignored incomplete live-overlay (${webRootInfo.overlayInvalidReason}); using fallback bundle.`
       );
     }
-    if (webRootInfo.distDir && webRootInfo.indexHtmlPath) {
-      const resolvedDistDir = webRootInfo.distDir;
+
+    let activeWebRoot: VerifiedWebRootResult = webRootInfo;
+    let cachedIndexHtml: Buffer | null = null;
+    const isValidHtmlBuffer = (buf: Buffer | null): buf is Buffer => {
+      if (!buf || buf.length < 40) return false;
+      const snippet = buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8');
+      return /<(html|!doctype|div)/i.test(snippet);
+    };
+
+    if (activeWebRoot.indexHtmlPath) {
+      try {
+        const initialBuf = fs.readFileSync(activeWebRoot.indexHtmlPath);
+        if (isValidHtmlBuffer(initialBuf)) {
+          cachedIndexHtml = initialBuf;
+        }
+      } catch (err) {
+        console.warn(
+          `[Web Root] Could not preload ${activeWebRoot.indexHtmlPath}:`,
+          err instanceof Error ? err.message : err
+        );
+      }
+    }
+
+    const buildRecoveryHtml = (reason: string) =>
+      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DragonGroup LocalBridge LAN — Recovering</title></head><body style="font-family:sans-serif;background:#060B18;color:#e2e8f0;padding:32px;margin:0"><h2 style="margin-top:0">DragonGroup LocalBridge LAN — Web UI Recovering</h2><p>The LAN backend API is running on ${HOST_HOSTNAME}:${PORT}, but the web UI bundle could not be served right now.</p><p style="color:#94a3b8;font-size:13px">${reason.replace(/[<>&"']/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[ch] || ch))}</p><p>Try reloading in a few seconds, or restart/reinstall DragonGroup LocalBridge LAN on the host machine.</p></body></html>`;
+
+    const sendSpaIndexHtml = async (res: express.Response): Promise<void> => {
+      const triedPaths = new Set<string>();
+
+      const tryReadCandidate = async (htmlPath: string | null): Promise<Buffer | null> => {
+        if (!htmlPath || triedPaths.has(htmlPath)) return null;
+        triedPaths.add(htmlPath);
+        try {
+          const buf = await fs.promises.readFile(htmlPath);
+          if (isValidHtmlBuffer(buf)) {
+            return buf;
+          }
+        } catch {
+          // Fall through to re-probing fallback roots / in-memory backup
+        }
+        return null;
+      };
+
+      // 1. Direct read of active verified index.html (bypasses Express send dotfile/path edge cases)
+      let htmlBuf = await tryReadCandidate(activeWebRoot.indexHtmlPath);
+
+      // 2. Re-probe fallback web bundle candidates if active index.html became unreadable
+      if (!htmlBuf) {
+        const refreshed = resolveVerifiedWebRoot();
+        activeWebRoot = refreshed;
+        htmlBuf = await tryReadCandidate(refreshed.indexHtmlPath);
+        if (!htmlBuf) {
+          for (const candidate of refreshed.candidatesChecked) {
+            if (!candidate.valid) continue;
+            const candidateHtml = path.resolve(candidate.dir, 'index.html');
+            htmlBuf = await tryReadCandidate(candidateHtml);
+            if (htmlBuf) break;
+          }
+        }
+      }
+
+      if (htmlBuf) {
+        cachedIndexHtml = htmlBuf;
+        res
+          .status(200)
+          .set('Content-Type', 'text/html; charset=utf-8')
+          .set('Cache-Control', 'no-store')
+          .send(htmlBuf);
+        return;
+      }
+
+      // 3. Startup in-memory snapshot fallback if disk read transiently fails (e.g. AppImage remount)
+      if (isValidHtmlBuffer(cachedIndexHtml)) {
+        res
+          .status(200)
+          .set('Content-Type', 'text/html; charset=utf-8')
+          .set('Cache-Control', 'no-store')
+          .send(cachedIndexHtml);
+        return;
+      }
+
+      // 4. Styled 503 recovery page (never fall through to raw Express finalhandler Not Found)
+      res
+        .status(503)
+        .set('Content-Type', 'text/html; charset=utf-8')
+        .set('Cache-Control', 'no-store')
+        .send(
+          buildRecoveryHtml(
+            activeWebRoot.distDir
+              ? `Could not read index.html from ${activeWebRoot.distDir}.`
+              : 'No valid dist/index.html bundle was found on host.'
+          )
+        );
+    };
+
+    if (activeWebRoot.distDir && activeWebRoot.indexHtmlPath) {
+      const resolvedDistDir = activeWebRoot.distDir;
       console.log(`[Web Root] Serving production UI from ${resolvedDistDir}`);
-      app.use(
-        express.static(resolvedDistDir, {
-          dotfiles: 'allow',
-          index: 'index.html',
-        })
-      );
-      app.get('*', (req, res, next) => {
+      const staticMiddleware = express.static(resolvedDistDir, {
+        dotfiles: 'allow',
+        index: false,
+      });
+
+      // Serve root & index.html directly via fs.promises.readFile so Express/send can never emit raw Not Found
+      app.get(['/', '/index.html'], async (_req, res) => {
+        await sendSpaIndexHtml(res);
+      });
+
+      // Guard static middleware errors so send failures never bubble to finalhandler as raw Not Found
+      app.use((req, res, next) => {
         if (req.path.startsWith('/api/') || req.path.startsWith('/ipp/')) {
           next();
           return;
         }
-        res.sendFile(
-          'index.html',
-          { root: resolvedDistDir, dotfiles: 'allow' },
-          (err) => {
-            if (!err || res.headersSent) return;
-            console.error(
-              `[Web Root] Failed sending index.html from ${resolvedDistDir}:`,
-              err.message
-            );
-            res
-              .status(503)
-              .type('html')
-              .send(
-                `<!doctype html><html><body style="font-family:sans-serif;background:#060B18;color:#e2e8f0;padding:32px"><h2>DragonGroup LocalBridge LAN — Web UI Recovering</h2><p>The LAN backend API is running on ${HOST_HOSTNAME}:${PORT}, but index.html could not be served from ${resolvedDistDir}.</p><p>Try reloading in a few seconds or restart the host desktop app.</p></body></html>`
-              );
+        staticMiddleware(req, res, (err) => {
+          if (!err) {
+            next();
+            return;
           }
-        );
+          console.warn(
+            `[Web Root] Static serve error for ${req.path}:`,
+            err instanceof Error ? err.message : err
+          );
+          if (req.method === 'GET' && !res.headersSent) {
+            const hasExt = path.extname(req.path).length > 0;
+            if (!hasExt) {
+              void sendSpaIndexHtml(res);
+              return;
+            }
+            res.status(404).json({ error: 'Static asset could not be served from host bundle.' });
+            return;
+          }
+          next();
+        });
+      });
+
+      app.get('*', async (req, res, next) => {
+        if (req.path.startsWith('/api/') || req.path.startsWith('/ipp/')) {
+          next();
+          return;
+        }
+        await sendSpaIndexHtml(res);
       });
     } else {
       console.error(
         '[Web Root] No valid production dist/index.html found. Candidates checked:',
-        webRootInfo.candidatesChecked
+        activeWebRoot.candidatesChecked
       );
-      app.get('*', (req, res, next) => {
+      app.get('*', async (req, res, next) => {
         if (req.path.startsWith('/api/') || req.path.startsWith('/ipp/')) {
           next();
           return;
         }
-        res
-          .status(503)
-          .type('html')
-          .send(
-            `<!doctype html><html><body style="font-family:sans-serif;background:#060B18;color:#e2e8f0;padding:32px"><h2>DragonGroup LocalBridge LAN — Web Bundle Missing</h2><p>API server on ${HOST_HOSTNAME}:${PORT} is running, but the web UI bundle (dist/index.html) is missing or incomplete.</p><p>Reinstall or relaunch DragonGroup LocalBridge LAN on the host machine.</p></body></html>`
-          );
+        await sendSpaIndexHtml(res);
       });
     }
   } else {
