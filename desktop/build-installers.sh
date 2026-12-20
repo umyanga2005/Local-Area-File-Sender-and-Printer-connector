@@ -24,11 +24,12 @@ echo "[3/3] Packaging native installers for $OS_NAME..."
 if [ "$OS_NAME" = "Darwin" ]; then
   chmod +x "$SCRIPT_DIR/macos/Fix Mac Damaged Error.command" 2>/dev/null || true
   if [ -z "${CSC_LINK:-}" ]; then
+    unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
     export CSC_IDENTITY_AUTO_DISCOVERY=false
   fi
-  npx electron-builder --mac dmg --arm64 --x64
+  npx electron-builder --mac dmg --arm64 --x64 --publish never
 else
-  npx electron-builder --linux deb AppImage
+  npx electron-builder --linux deb AppImage --publish never
 fi
 
 echo ""

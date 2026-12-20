@@ -146,13 +146,13 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux
-            cmd: npx electron-builder --linux deb AppImage
+            cmd: npx electron-builder --linux deb AppImage --publish never
           - os: macos-latest
             platform: macos
-            cmd: npx electron-builder --mac dmg --arm64 --x64
+            cmd: npx electron-builder --mac dmg --arm64 --x64 --publish never
           - os: windows-latest
             platform: windows
-            cmd: npx electron-builder --win nsis
+            cmd: npx electron-builder --win nsis --publish never
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -191,11 +191,20 @@ jobs:
           chmod +x "macos/Fix Mac Damaged Error.command"
           if [ -z "${CSC_LINK:-}" ]; then
             echo "No CSC_LINK secret configured; building clean ad-hoc signed macOS DMGs (arm64 + x64)."
+            unset CSC_LINK
+            unset CSC_KEY_PASSWORD
+            unset APPLE_ID
+            unset APPLE_APP_SPECIFIC_PASSWORD
+            unset APPLE_TEAM_ID
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           else
             echo "CSC_LINK detected; signing macOS DMGs with Apple Developer ID certificate."
+            if [ -z "${CSC_KEY_PASSWORD:-}" ]; then unset CSC_KEY_PASSWORD; fi
+            if [ -z "${APPLE_ID:-}" ]; then unset APPLE_ID; fi
+            if [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then unset APPLE_APP_SPECIFIC_PASSWORD; fi
+            if [ -z "${APPLE_TEAM_ID:-}" ]; then unset APPLE_TEAM_ID; fi
           fi
-          npx electron-builder --mac dmg --arm64 --x64
+          npx electron-builder --mac dmg --arm64 --x64 --publish never
 
       - name: Upload ${{ matrix.platform }} installers directly to GitHub Release
         if: needs.check-release.outputs.should_release == 'true'
@@ -249,7 +258,7 @@ jobs:
 
       - name: Package DragonGroup LocalBridge Print Agent (.exe)
         working-directory: windows-print-agent
-        run: npx electron-builder --win nsis
+        run: npx electron-builder --win nsis --publish never
 
       - name: Upload Windows Print Agent (.exe) directly to GitHub Release
         if: needs.check-release.outputs.should_release == 'true'
