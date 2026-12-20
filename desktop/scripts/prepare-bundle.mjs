@@ -180,7 +180,7 @@ fs.writeFileSync(
   JSON.stringify(
     {
       name: 'localbridge-server-runtime',
-      version: rootPkg.version || '1.2.4',
+      version: rootPkg.version || '1.2.5',
       private: true,
       type: 'module',
     },
@@ -204,7 +204,7 @@ fs.writeFileSync(
   path.join(appBundleDir, 'build-meta.json'),
   JSON.stringify(
     {
-      version: rootPkg.version || '1.2.4',
+      version: rootPkg.version || '1.2.5',
       commitSha,
       builtAt: new Date().toISOString(),
     },
@@ -216,7 +216,15 @@ fs.writeFileSync(
 
 console.log('6. Skipping nested npm install (all server dependencies are bundled into server.mjs).');
 
-console.log('7. Preparing desktop installer icons...');
+console.log('7. Preparing desktop installer icons & macOS DMG helper...');
+const macHelperScript = path.join(desktopDir, 'macos', 'Fix Mac Damaged Error.command');
+if (fs.existsSync(macHelperScript)) {
+  try {
+    fs.chmodSync(macHelperScript, 0o755);
+  } catch {
+    // ignore on Windows
+  }
+}
 const icon512 = path.join(repoRoot, 'public', 'pwa-512x512.png');
 const icon192 = path.join(repoRoot, 'public', 'pwa-192x192.png');
 if (fs.existsSync(icon512)) {

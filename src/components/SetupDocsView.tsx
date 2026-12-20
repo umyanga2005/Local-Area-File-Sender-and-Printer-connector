@@ -43,6 +43,7 @@ const OS_META: Record<
     runCommand: string;
     nativeBuildCommand: string;
     firewallNote: string;
+    gatekeeperFixCommand?: string;
     steps: string[];
   }
 > = {
@@ -62,17 +63,19 @@ const OS_META: Record<
   },
   macos: {
     label: 'macOS (Apple Silicon & Intel)',
-    nativePackages: '.dmg (Universal / arm64 / x64 Drag-to-Applications)',
+    nativePackages: 'Apple Silicon (mac-arm64.dmg) · Intel Mac (mac-x64.dmg)',
     fileName: 'install-macos.command',
-    launcherResult: 'Native "DragonGroup LocalBridge LAN.app" inside Applications / Desktop',
+    launcherResult: 'Native "DragonGroup LocalBridge LAN.app" inside Applications + 1-click Gatekeeper fix inside DMG',
     runCommand: 'bash installers/install-macos.command',
     nativeBuildCommand: 'cd desktop && ./build-installers.sh',
     firewallNote:
       'Click "Allow" if macOS Firewall asks whether DragonGroup LocalBridge LAN may accept incoming LAN connections.',
+    gatekeeperFixCommand:
+      'xattr -cr "/Applications/DragonGroup LocalBridge LAN.app" && open "/Applications/DragonGroup LocalBridge LAN.app"',
     steps: [
-      'Desktop Software (.dmg): Download the macOS .dmg from GitHub Releases (or build locally via desktop/build-installers.sh).',
-      'Open the .dmg and drag "DragonGroup LocalBridge LAN" into Applications (or double-click installers/install-macos.command for script mode).',
-      'Open from Applications or Spotlight anytime — use the built-in Update button to fetch new releases directly.',
+      'Choose your Mac chip from GitHub Releases: download mac-arm64.dmg for Apple Silicon (M1/M2/M3/M4) or mac-x64.dmg for Intel Macs.',
+      'Open the .dmg and drag "DragonGroup LocalBridge LAN" into Applications. If macOS shows "is damaged and can\'t be opened — Move to Bin" (unsigned build quarantine), right-click "Fix Mac Damaged Error.command" inside the DMG and click Open (or run the Terminal quick fix below).',
+      'Open from Applications or Spotlight anytime — future in-app GitHub updates automatically clear macOS quarantine on downloaded .dmg installers.',
     ],
   },
   windows: {
@@ -404,7 +407,7 @@ export function SetupDocsView({
           <div>
             <div className="text-slate-400">Installed · Latest GitHub</div>
             <div className="font-mono tabular-nums text-slate-200 mt-0.5">
-              v{updateStatus?.currentVersion || '1.2.4'}
+              v{updateStatus?.currentVersion || '1.2.5'}
               {updateStatus?.currentCommit ? ` (${updateStatus.currentCommit})` : ''}
               {' · '}
               {updateStatus?.releaseTag ||
@@ -648,6 +651,32 @@ export function SetupDocsView({
               </button>
             </div>
           </div>
+
+          {info.gatekeeperFixCommand && (
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-400">
+                macOS Gatekeeper Quick Fix (If macOS shows &ldquo;is damaged and can&apos;t be opened&rdquo;)
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 bg-[#060B18] border border-[#1E3054] rounded-lg px-3.5 py-2.5">
+                <Terminal className="w-4 h-4 text-blue-400 shrink-0 hidden sm:block" />
+                <code className="text-xs font-mono text-slate-200 break-all flex-1">
+                  {info.gatekeeperFixCommand}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyString('mac-fix', info.gatekeeperFixCommand!)}
+                  className="self-end sm:self-auto min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#11203D] border border-[#1E3054] hover:bg-[#172A4F] rounded-md whitespace-nowrap shrink-0"
+                >
+                  {copiedKey === 'mac-fix' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedKey === 'mac-fix' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

@@ -8,7 +8,7 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: 'Release tag (leave empty to auto-use v<package.json version>, e.g. v1.2.4)'
+        description: 'Release tag (leave empty to auto-use v<package.json version>, e.g. v1.2.5)'
         type: string
         required: false
         default: ''
@@ -149,7 +149,7 @@ jobs:
             cmd: npx electron-builder --linux deb AppImage
           - os: macos-latest
             platform: macos
-            cmd: npx electron-builder --mac dmg
+            cmd: npx electron-builder --mac dmg --arm64 --x64
           - os: windows-latest
             platform: windows
             cmd: npx electron-builder --win nsis
@@ -173,8 +173,29 @@ jobs:
           node scripts/prepare-bundle.mjs
 
       - name: Package ${{ matrix.platform }} installer
+        if: matrix.platform != 'macos'
         working-directory: desktop
         run: ${{ matrix.cmd }}
+
+      - name: Package macOS installers (Apple Silicon arm64 & Intel x64)
+        if: matrix.platform == 'macos'
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          chmod +x "macos/Fix Mac Damaged Error.command"
+          if [ -z "${CSC_LINK:-}" ]; then
+            echo "No CSC_LINK secret configured; building clean ad-hoc signed macOS DMGs (arm64 + x64)."
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          else
+            echo "CSC_LINK detected; signing macOS DMGs with Apple Developer ID certificate."
+          fi
+          npx electron-builder --mac dmg --arm64 --x64
 
       - name: Upload ${{ matrix.platform }} installers directly to GitHub Release
         if: needs.check-release.outputs.should_release == 'true'

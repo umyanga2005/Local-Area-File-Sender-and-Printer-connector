@@ -1,6 +1,6 @@
 {
   "name": "dragongroup-localbridge-lan",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "DragonGroup LocalBridge LAN — Self-Hosted Local File Sharing & Network/System Printer Hub",
   "author": "PPGIAU Karunarathna <isurukarunarathna2050@gmail.com>",
   "homepage": "https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector",
@@ -10,7 +10,7 @@
     "prepare:bundle": "node scripts/prepare-bundle.mjs",
     "dist": "electron-builder",
     "dist:linux": "electron-builder --linux deb AppImage",
-    "dist:mac": "electron-builder --mac dmg",
+    "dist:mac": "electron-builder --mac dmg --arm64 --x64",
     "dist:win": "electron-builder --win nsis"
   },
   "devDependencies": {
@@ -21,6 +21,7 @@
     "appId": "com.dragongroup.localbridge",
     "productName": "DragonGroup LocalBridge LAN",
     "copyright": "Copyright © PPGIAU Karunarathna",
+    "afterSign": "scripts/after-sign.cjs",
     "directories": {
       "output": "release",
       "buildResources": "build-resources"
@@ -67,11 +68,48 @@
     },
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ],
       "category": "public.app-category.utilities",
       "icon": "build-resources/icon.png",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "macos/entitlements.mac.plist",
+      "entitlementsInherit": "macos/entitlements.mac.plist",
       "artifactName": "DragonGroup-LocalBridge-LAN-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "DragonGroup LocalBridge LAN ${version}",
+      "window": {
+        "width": 600,
+        "height": 380
+      },
+      "contents": [
+        {
+          "x": 150,
+          "y": 170,
+          "type": "file"
+        },
+        {
+          "x": 450,
+          "y": 170,
+          "type": "link",
+          "path": "/Applications"
+        },
+        {
+          "x": 300,
+          "y": 300,
+          "type": "file",
+          "path": "macos/Fix Mac Damaged Error.command",
+          "name": "Fix Mac Damaged Error.command"
+        }
+      ]
     },
     "win": {
       "target": [

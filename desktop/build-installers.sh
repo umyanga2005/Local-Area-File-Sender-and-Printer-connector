@@ -22,7 +22,11 @@ node scripts/prepare-bundle.mjs
 OS_NAME="$(uname -s)"
 echo "[3/3] Packaging native installers for $OS_NAME..."
 if [ "$OS_NAME" = "Darwin" ]; then
-  npx electron-builder --mac dmg
+  chmod +x "$SCRIPT_DIR/macos/Fix Mac Damaged Error.command" 2>/dev/null || true
+  if [ -z "${CSC_LINK:-}" ]; then
+    export CSC_IDENTITY_AUTO_DISCOVERY=false
+  fi
+  npx electron-builder --mac dmg --arm64 --x64
 else
   npx electron-builder --linux deb AppImage
 fi

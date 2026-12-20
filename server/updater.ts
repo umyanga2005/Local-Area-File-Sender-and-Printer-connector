@@ -119,7 +119,7 @@ export function getCurrentAppVersion(): string {
   if (meta.version && meta.version.trim()) {
     return meta.version.trim().replace(/^v/i, '');
   }
-  return '1.2.4';
+  return '1.2.5';
 }
 
 export function getInstallMode(): 'git' | 'packaged' | 'archive' {
@@ -1074,6 +1074,18 @@ async function launchDownloadedInstaller(
   }
 
   if (process.platform === 'darwin' && ext === '.dmg') {
+    // Strip any macOS quarantine attributes so Gatekeeper does not flag the mounted DMG or app as damaged
+    try {
+      await execFileAsync('xattr', ['-cr', downloadedPath], { timeout: 10_000 });
+    } catch {
+      try {
+        await execFileAsync('xattr', ['-d', 'com.apple.quarantine', downloadedPath], {
+          timeout: 10_000,
+        });
+      } catch {
+        // ignore if quarantine attribute is not set
+      }
+    }
     const child = spawn('open', [downloadedPath], {
       detached: true,
       stdio: 'ignore',
@@ -1084,7 +1096,7 @@ async function launchDownloadedInstaller(
         state: 'up-to-date',
         updateAvailable: false,
         downloadedInstallerPath: downloadedPath,
-        detail: `Opened ${path.basename(downloadedPath)}. Drag DragonGroup LocalBridge LAN to Applications to finish updating.`,
+        detail: `Opened ${path.basename(downloadedPath)} (quarantine cleared). Drag DragonGroup LocalBridge LAN to Applications or run "Fix Mac Damaged Error.command" inside the DMG to finish updating.`,
       },
       onChange,
       provider
