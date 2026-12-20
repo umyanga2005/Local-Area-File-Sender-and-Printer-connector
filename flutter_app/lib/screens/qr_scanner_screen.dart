@@ -55,7 +55,7 @@ class _QrScannerScreenState extends State<QrScannerScreen>
           return;
         }
         final ctrl = _controller;
-        if (ctrl != null && !ctrl.value.isRunning && !ctrl.value.isStarting) {
+        if (ctrl != null && !ctrl.value.isRunning && !_startingCamera) {
           unawaited(_startCamera(forceRestart: true));
         }
         break;
@@ -64,7 +64,7 @@ class _QrScannerScreenState extends State<QrScannerScreen>
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
         final ctrl = _controller;
-        if (ctrl != null && (ctrl.value.isRunning || ctrl.value.isStarting)) {
+        if (ctrl != null && (ctrl.value.isRunning || _startingCamera)) {
           unawaited(ctrl.stop().catchError((_) {}));
         }
         break;
@@ -148,7 +148,7 @@ class _QrScannerScreenState extends State<QrScannerScreen>
     }
 
     try {
-      if (forceRestart || ctrl.value.isRunning || ctrl.value.isStarting) {
+      if (forceRestart || ctrl.value.isRunning) {
         await ctrl.stop().catchError((_) {});
         await Future<void>.delayed(const Duration(milliseconds: 120));
       }

@@ -24,19 +24,21 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
 
 jobs:
   check-release:
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.resolve.outputs.tag_name }}
+      release_id: ${{ steps.resolve.outputs.release_id }}
       should_build: ${{ steps.resolve.outputs.should_build }}
       should_release: ${{ steps.resolve.outputs.should_release }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve version & check whether release already exists
+      - name: Resolve version, prepare draft release & reclaim old artifact storage
         id: resolve
         shell: bash
         env:
@@ -46,6 +48,12 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+
+          # Best-effort cleanup of older Actions artifacts so free-tier quota stays clear
+          OLD_IDS="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" --jq '.artifacts[].id' 2>/dev/null || true)"
+          for AID in $OLD_IDS; do
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${AID}" >/dev/null 2>&1 || true
+          done
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
@@ -65,6 +73,7 @@ jobs:
 
           SHOULD_BUILD="false"
           SHOULD_RELEASE="false"
+          RELEASE_ID=""
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             SHOULD_BUILD="true"
@@ -76,7 +85,7 @@ jobs:
               SHOULD_RELEASE="true"
               echo "Manual dispatch (${TAG}): building and releasing."
             else
-              echo "Manual dispatch (${TAG}): building artifacts only."
+              echo "Manual dispatch (${TAG}): verifying builds without publishing a release."
             fi
           else
             REL_CODE="$(curl -sS -o /dev/null -w "%{http_code}" \
@@ -103,7 +112,28 @@ jobs:
             fi
           fi
 
+          if [[ "${SHOULD_RELEASE}" == "true" ]]; then
+            # Delete any leftover draft release for the same tag from a prior failed run
+            DRAFT_IDS="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              --jq ".[] | select(.draft == true and .tag_name == \"${TAG}\") | .id" || true)"
+            for DID in $DRAFT_IDS; do
+              echo "Removing stale draft release ${DID} for ${TAG}..."
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${DID}" >/dev/null
+            done
+
+            CREATE_JSON="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -f name="DragonGroup LocalBridge LAN ${TAG}" \
+              -F draft=true \
+              -F prerelease=false \
+              -F generate_release_notes=true)"
+            RELEASE_ID="$(echo "$CREATE_JSON" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); process.stdout.write(String(d.id));")"
+            echo "Prepared draft release ${TAG} (id=${RELEASE_ID})."
+          fi
+
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
           echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
           echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
 
@@ -146,15 +176,38 @@ jobs:
         working-directory: desktop
         run: ${{ matrix.cmd }}
 
-      - name: Upload ${{ matrix.platform }} installers
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-installers-${{ matrix.platform }}
-          path: |
-            desktop/release/*.deb
-            desktop/release/*.AppImage
-            desktop/release/*.dmg
-            desktop/release/*.exe
+      - name: Upload ${{ matrix.platform }} installers directly to GitHub Release
+        if: needs.check-release.outputs.should_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.check-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(desktop/release/*.deb desktop/release/*.AppImage desktop/release/*.dmg desktop/release/*.exe)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No installer files generated for ${{ matrix.platform }}!" >&2
+            exit 1
+          fi
+          EXISTING_JSON="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100")"
+          for FILE in "${FILES[@]}"; do
+            NAME="$(basename "$FILE")"
+            OLD_ASSET_ID="$(echo "$EXISTING_JSON" | node -e "const a = JSON.parse(require('fs').readFileSync(0,'utf8')); const m = a.find(x => x.name === process.argv[1]); if (m) process.stdout.write(String(m.id));" "$NAME")"
+            if [ -n "$OLD_ASSET_ID" ]; then
+              curl -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}" >/dev/null || true
+            fi
+            ENC_NAME="$(node -e "process.stdout.write(encodeURIComponent(process.argv[1]))" "$NAME")"
+            echo "Uploading ${NAME} to release ${RELEASE_ID}..."
+            curl --fail-with-body -sS --retry 4 --retry-delay 4 -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$FILE" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${ENC_NAME}" >/dev/null
+          done
 
   build-windows-print-agent:
     needs: check-release
@@ -177,11 +230,38 @@ jobs:
         working-directory: windows-print-agent
         run: npx electron-builder --win nsis
 
-      - name: Upload Windows Print Agent (.exe) artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: DragonGroup-LocalBridge-PrintAgent-Windows-EXE
-          path: windows-print-agent/release/*.exe
+      - name: Upload Windows Print Agent (.exe) directly to GitHub Release
+        if: needs.check-release.outputs.should_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.check-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          FILES=(windows-print-agent/release/*.exe)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No Print Agent .exe generated!" >&2
+            exit 1
+          fi
+          EXISTING_JSON="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100")"
+          for FILE in "${FILES[@]}"; do
+            NAME="$(basename "$FILE")"
+            OLD_ASSET_ID="$(echo "$EXISTING_JSON" | node -e "const a = JSON.parse(require('fs').readFileSync(0,'utf8')); const m = a.find(x => x.name === process.argv[1]); if (m) process.stdout.write(String(m.id));" "$NAME")"
+            if [ -n "$OLD_ASSET_ID" ]; then
+              curl -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}" >/dev/null || true
+            fi
+            ENC_NAME="$(node -e "process.stdout.write(encodeURIComponent(process.argv[1]))" "$NAME")"
+            echo "Uploading ${NAME} to release ${RELEASE_ID}..."
+            curl --fail-with-body -sS --retry 4 --retry-delay 4 -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$FILE" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${ENC_NAME}" >/dev/null
+          done
 
   build-android-apk:
     needs: check-release
@@ -206,35 +286,56 @@ jobs:
           chmod +x build-android-apk.sh
           ./build-android-apk.sh
 
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: DragonGroup-LocalBridge-LAN-APK
-          path: flutter_app/DragonGroup-LocalBridge-LAN.apk
+      - name: Upload Android APK directly to GitHub Release
+        if: needs.check-release.outputs.should_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.check-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          FILE="flutter_app/DragonGroup-LocalBridge-LAN.apk"
+          if [ ! -f "$FILE" ]; then
+            echo "APK file missing at $FILE!" >&2
+            exit 1
+          fi
+          NAME="$(basename "$FILE")"
+          EXISTING_JSON="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100")"
+          OLD_ASSET_ID="$(echo "$EXISTING_JSON" | python3 -c "import sys, json; a=json.load(sys.stdin); m=next((x for x in a if x['name']==sys.argv[1]), None); print(m['id'] if m else '')" "$NAME")"
+          if [ -n "$OLD_ASSET_ID" ]; then
+            curl -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/assets/${OLD_ASSET_ID}" >/dev/null || true
+          fi
+          echo "Uploading ${NAME} to release ${RELEASE_ID}..."
+          curl --fail-with-body -sS --retry 4 --retry-delay 4 -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary @"$FILE" \
+            "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${NAME}" >/dev/null
 
   publish-github-release:
     needs: [check-release, build-desktop, build-windows-print-agent, build-android-apk]
     if: needs.check-release.outputs.should_release == 'true'
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Flatten release files
+      - name: Verify attached assets & publish release
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-release.outputs.tag_name }}
+          RELEASE_ID: ${{ needs.check-release.outputs.release_id }}
         run: |
-          mkdir -p upload-files
-          find release-assets -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.exe" -o -name "*.apk" \) -exec cp {} upload-files/ \;
-          ls -lh upload-files/
-
-      - name: Attach installers & APK to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.check-release.outputs.tag_name }}
-          target_commitish: ${{ github.sha }}
-          make_latest: true
-          files: upload-files/*
-          generate_release_notes: true
+          set -euo pipefail
+          ASSETS_COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" --jq 'length')"
+          echo "Attached release assets: ${ASSETS_COUNT}"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" --jq '.[].name'
+          if [ "${ASSETS_COUNT}" -lt 1 ]; then
+            echo "No release assets attached!" >&2
+            exit 1
+          fi
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false \
+            -f make_latest=true >/dev/null
+          echo "Published GitHub Release ${TAG} cleanly."
