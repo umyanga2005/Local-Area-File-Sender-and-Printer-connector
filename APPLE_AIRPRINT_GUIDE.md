@@ -1,6 +1,6 @@
 # Apple iPhone & iPad Connecting Guide (Native AirPrint & LAN Access)
 
-**Product:** DragonGroup LocalBridge LAN (`v1.2.3`)  
+**Product:** DragonGroup LocalBridge LAN (`v1.2.4`)  
 **Default Host Address:** `http://192.168.1.250:3000`  
 **Supported Devices:** iPad (iPadOS 14+) and iPhone (iOS 14+) — **Zero App Store install required**
 
@@ -88,7 +88,7 @@ You can also send photos, videos, PDFs, or folders (up to 10 GB) between your iP
 
 If your printer is plugged into a separate **Windows workstation** (not directly into the Main Host PC):
 
-1. Install **`DragonGroup-LocalBridge-PrintAgent-1.2.3-win-x64-Setup.exe`** on that Windows PC.
+1. Install **`DragonGroup-LocalBridge-PrintAgent-1.2.4-win-x64-Setup.exe`** on that Windows PC.
 2. Confirm its Host URL is set to **`http://192.168.1.250:3000`** (already pre-filled by default).
 3. As soon as that Windows PC connects to the Host (status: **Connected** in the Windows System Tray), all of its local USB/driver printers automatically become available in **AirPrint** on every iPad and iPhone on the same Wi-Fi!
 

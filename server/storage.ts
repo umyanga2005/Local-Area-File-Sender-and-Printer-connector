@@ -7,6 +7,7 @@ import type {
   PrintJob,
   PrinterTarget,
   SharedFile,
+  SharedTextItem,
 } from '../src/types.ts';
 
 export const DEFAULT_FIXED_LOCAL_IP = '192.168.1.250';
@@ -34,6 +35,7 @@ export interface PrinterGatewayConfig {
 
 export interface PersistedState {
   files: SharedFile[];
+  textSnippets: SharedTextItem[];
   hostShares: HostShare[];
   networkPrinters: PrinterTarget[];
   printJobs: PrintJob[];
@@ -336,8 +338,37 @@ function hydrateParsedState(
     }
   }
 
+  const validTextSnippets = (Array.isArray(parsed.textSnippets) ? parsed.textSnippets : [])
+    .filter(
+      (t): t is SharedTextItem =>
+        Boolean(t) &&
+        typeof t.id === 'string' &&
+        t.id.length > 0 &&
+        typeof t.text === 'string' &&
+        t.text.trim().length > 0
+    )
+    .slice(0, 200)
+    .map((t) => ({
+      id: t.id,
+      text: t.text.slice(0, 65536),
+      title:
+        typeof t.title === 'string' && t.title.trim().length > 0
+          ? t.title.trim().slice(0, 100)
+          : undefined,
+      createdByDevice:
+        typeof t.createdByDevice === 'string' && t.createdByDevice.trim().length > 0
+          ? t.createdByDevice.trim().slice(0, 48)
+          : 'LAN Device',
+      createdByIp: typeof t.createdByIp === 'string' ? t.createdByIp : '',
+      createdAt:
+        typeof t.createdAt === 'string' && t.createdAt
+          ? t.createdAt
+          : new Date().toISOString(),
+    }));
+
   return {
     files: validFiles,
+    textSnippets: validTextSnippets,
     hostShares: validHostShares,
     networkPrinters: Array.isArray(parsed.networkPrinters)
       ? parsed.networkPrinters
@@ -395,6 +426,7 @@ export function loadState(defaultHostName: string): PersistedState {
   cleanupStaleStaging();
   const defaults: PersistedState = {
     files: [],
+    textSnippets: [],
     hostShares: [],
     networkPrinters: [],
     printJobs: [],

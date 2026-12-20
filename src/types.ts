@@ -21,6 +21,15 @@ export interface SharedFile {
   mediaToken?: string;
 }
 
+export interface SharedTextItem {
+  id: string;
+  text: string;
+  title?: string;
+  createdByDevice: string;
+  createdByIp: string;
+  createdAt: string;
+}
+
 export interface ConnectedDevice {
   clientId: string;
   deviceName: string;
@@ -318,6 +327,7 @@ export interface ConnectionDiagnosticsResult {
 
 export interface WorkspaceSnapshot {
   files: SharedFile[];
+  textSnippets: SharedTextItem[];
   hostShares: HostShare[];
   devices: ConnectedDevice[];
   printers: PrinterTarget[];
@@ -361,6 +371,9 @@ export type WsServerMessage =
   | { type: 'snapshot'; data: WorkspaceSnapshot }
   | { type: 'file:added'; file: SharedFile }
   | { type: 'file:deleted'; fileId: string }
+  | { type: 'text:added'; item: SharedTextItem }
+  | { type: 'text:deleted'; textId: string }
+  | { type: 'texts:cleared' }
   | { type: 'host-shares:updated'; hostShares: HostShare[] }
   | { type: 'devices:updated'; devices: ConnectedDevice[] }
   | { type: 'printers:updated'; printers: PrinterTarget[] }

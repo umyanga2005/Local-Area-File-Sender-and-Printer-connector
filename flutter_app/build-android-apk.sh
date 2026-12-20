@@ -11,13 +11,17 @@ fi
 
 MANIFEST_PATH="android/app/src/main/AndroidManifest.xml"
 NET_CFG_PATH="android/app/src/main/res/xml/network_security_config.xml"
+PROGUARD_PATH="android/app/proguard-rules.pro"
 RES_DIR="android/app/src/main/res"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# 1. Preserve manifest, network config, launcher icons, and any custom Gradle SDK config
+# 1. Preserve manifest, network config, proguard rules, launcher icons, and any custom Gradle SDK config
 cp "$MANIFEST_PATH" "$TMP_DIR/AndroidManifest.xml"
 cp "$NET_CFG_PATH" "$TMP_DIR/network_security_config.xml"
+if [ -f "$PROGUARD_PATH" ]; then
+  cp "$PROGUARD_PATH" "$TMP_DIR/proguard-rules.pro"
+fi
 if [ -d "$RES_DIR" ]; then
   mkdir -p "$TMP_DIR/res_backup"
   cp -R "$RES_DIR/." "$TMP_DIR/res_backup/"
@@ -30,6 +34,9 @@ flutter create . --platforms=android --org com.dragongroup.localbridge --project
 mkdir -p "$RES_DIR/xml"
 cp "$TMP_DIR/AndroidManifest.xml" "$MANIFEST_PATH"
 cp "$TMP_DIR/network_security_config.xml" "$NET_CFG_PATH"
+if [ -f "$TMP_DIR/proguard-rules.pro" ]; then
+  cp "$TMP_DIR/proguard-rules.pro" "$PROGUARD_PATH"
+fi
 if [ -d "$TMP_DIR/res_backup" ]; then
   rm -f "$RES_DIR"/mipmap-*/ic_launcher.webp || true
   cp -R "$TMP_DIR/res_backup/." "$RES_DIR/"

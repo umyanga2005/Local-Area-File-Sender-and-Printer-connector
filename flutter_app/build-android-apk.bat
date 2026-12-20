@@ -12,12 +12,16 @@ if errorlevel 1 (
 
 set "MANIFEST_PATH=android\app\src\main\AndroidManifest.xml"
 set "NET_CFG_PATH=android\app\src\main\res\xml\network_security_config.xml"
+set "PROGUARD_PATH=android\app\proguard-rules.pro"
 set "RES_DIR=android\app\src\main\res"
 set "TMP_DIR=%TEMP%\lb_android_backup_%RANDOM%"
 mkdir "%TMP_DIR%"
 
 copy /y "%MANIFEST_PATH%" "%TMP_DIR%\AndroidManifest.xml" >nul
 copy /y "%NET_CFG_PATH%" "%TMP_DIR%\network_security_config.xml" >nul
+if exist "%PROGUARD_PATH%" (
+  copy /y "%PROGUARD_PATH%" "%TMP_DIR%\proguard-rules.pro" >nul
+)
 if exist "%RES_DIR%" (
   mkdir "%TMP_DIR%\res_backup"
   xcopy /e /i /y "%RES_DIR%" "%TMP_DIR%\res_backup" >nul
@@ -29,6 +33,9 @@ call flutter create . --platforms=android --org com.dragongroup.localbridge --pr
 if not exist "%RES_DIR%\xml" mkdir "%RES_DIR%\xml"
 copy /y "%TMP_DIR%\AndroidManifest.xml" "%MANIFEST_PATH%" >nul
 copy /y "%TMP_DIR%\network_security_config.xml" "%NET_CFG_PATH%" >nul
+if exist "%TMP_DIR%\proguard-rules.pro" (
+  copy /y "%TMP_DIR%\proguard-rules.pro" "%PROGUARD_PATH%" >nul
+)
 if exist "%TMP_DIR%\res_backup" (
   for /d %%D in ("%RES_DIR%\mipmap-*") do (
     if exist "%%~fD\ic_launcher.webp" del /q "%%~fD\ic_launcher.webp" >nul 2>nul

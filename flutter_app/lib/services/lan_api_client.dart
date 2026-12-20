@@ -260,6 +260,54 @@ class LanApiClient {
     await _readJsonResponse(res);
   }
 
+  Future<SharedTextItem> shareTextSnippet({
+    required String text,
+    String? title,
+    required String deviceName,
+  }) async {
+    final cleanTitle = title?.trim();
+    final res = await http
+        .post(
+          Uri.parse('$baseUrl/api/texts'),
+          headers: _authHeaders(
+            extra: {
+              'Content-Type': 'application/json',
+              'X-Device-Name': deviceName,
+            },
+          ),
+          body: jsonEncode({
+            'text': text,
+            if (cleanTitle != null && cleanTitle.isNotEmpty) 'title': cleanTitle,
+            'deviceName': deviceName,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    final json = await _readJsonResponse(res);
+    return SharedTextItem.fromJson(
+      (json['item'] as Map<String, dynamic>?) ?? const {},
+    );
+  }
+
+  Future<void> deleteTextSnippet(String textId) async {
+    final res = await http
+        .delete(
+          Uri.parse('$baseUrl/api/texts/${Uri.encodeComponent(textId)}'),
+          headers: _authHeaders(),
+        )
+        .timeout(const Duration(seconds: 8));
+    await _readJsonResponse(res);
+  }
+
+  Future<void> clearTextSnippets() async {
+    final res = await http
+        .delete(
+          Uri.parse('$baseUrl/api/texts'),
+          headers: _authHeaders(),
+        )
+        .timeout(const Duration(seconds: 8));
+    await _readJsonResponse(res);
+  }
+
   Future<HostShareBrowseResult> browseHostShare(
     String shareId, {
     String relativePath = '',

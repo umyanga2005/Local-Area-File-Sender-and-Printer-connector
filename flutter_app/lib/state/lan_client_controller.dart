@@ -308,6 +308,7 @@ class LanClientController extends ChangeNotifier {
           ];
           snapshot = WorkspaceSnapshot(
             files: updated,
+            textSnippets: snapshot!.textSnippets,
             hostShares: snapshot!.hostShares,
             printers: snapshot!.printers,
             printJobs: snapshot!.printJobs,
@@ -324,6 +325,63 @@ class LanClientController extends ChangeNotifier {
         if (fileId != null && snapshot != null) {
           snapshot = WorkspaceSnapshot(
             files: snapshot!.files.where((f) => f.id != fileId).toList(),
+            textSnippets: snapshot!.textSnippets,
+            hostShares: snapshot!.hostShares,
+            printers: snapshot!.printers,
+            printJobs: snapshot!.printJobs,
+            hostHostname: snapshot!.hostHostname,
+            osSpoolerAvailable: snapshot!.osSpoolerAvailable,
+            osSpoolerMessage: snapshot!.osSpoolerMessage,
+            security: snapshot!.security,
+          );
+          notifyListeners();
+        }
+        break;
+      case 'text:added':
+        final itemJson = msg['item'] as Map<String, dynamic>?;
+        if (itemJson != null && snapshot != null) {
+          final nextItem = SharedTextItem.fromJson(itemJson);
+          final updated = [
+            nextItem,
+            ...snapshot!.textSnippets.where((t) => t.id != nextItem.id),
+          ].take(200).toList();
+          snapshot = WorkspaceSnapshot(
+            files: snapshot!.files,
+            textSnippets: updated,
+            hostShares: snapshot!.hostShares,
+            printers: snapshot!.printers,
+            printJobs: snapshot!.printJobs,
+            hostHostname: snapshot!.hostHostname,
+            osSpoolerAvailable: snapshot!.osSpoolerAvailable,
+            osSpoolerMessage: snapshot!.osSpoolerMessage,
+            security: snapshot!.security,
+          );
+          notifyListeners();
+        }
+        break;
+      case 'text:deleted':
+        final textId = msg['textId'] as String?;
+        if (textId != null && snapshot != null) {
+          snapshot = WorkspaceSnapshot(
+            files: snapshot!.files,
+            textSnippets:
+                snapshot!.textSnippets.where((t) => t.id != textId).toList(),
+            hostShares: snapshot!.hostShares,
+            printers: snapshot!.printers,
+            printJobs: snapshot!.printJobs,
+            hostHostname: snapshot!.hostHostname,
+            osSpoolerAvailable: snapshot!.osSpoolerAvailable,
+            osSpoolerMessage: snapshot!.osSpoolerMessage,
+            security: snapshot!.security,
+          );
+          notifyListeners();
+        }
+        break;
+      case 'texts:cleared':
+        if (snapshot != null) {
+          snapshot = WorkspaceSnapshot(
+            files: snapshot!.files,
+            textSnippets: const [],
             hostShares: snapshot!.hostShares,
             printers: snapshot!.printers,
             printJobs: snapshot!.printJobs,
@@ -343,6 +401,7 @@ class LanClientController extends ChangeNotifier {
         if (snapshot != null) {
           snapshot = WorkspaceSnapshot(
             files: snapshot!.files,
+            textSnippets: snapshot!.textSnippets,
             hostShares: list,
             printers: snapshot!.printers,
             printJobs: snapshot!.printJobs,
@@ -362,6 +421,7 @@ class LanClientController extends ChangeNotifier {
         if (snapshot != null) {
           snapshot = WorkspaceSnapshot(
             files: snapshot!.files,
+            textSnippets: snapshot!.textSnippets,
             hostShares: snapshot!.hostShares,
             printers: list,
             printJobs: snapshot!.printJobs,
@@ -387,6 +447,7 @@ class LanClientController extends ChangeNotifier {
           }
           snapshot = WorkspaceSnapshot(
             files: snapshot!.files,
+            textSnippets: snapshot!.textSnippets,
             hostShares: snapshot!.hostShares,
             printers: snapshot!.printers,
             printJobs: updated,
@@ -417,6 +478,82 @@ class LanClientController extends ChangeNotifier {
           _handleUnauthorized();
         }
         break;
+    }
+  }
+
+  Future<SharedTextItem> shareTextSnippet(String text, {String? title}) async {
+    final currentApi = _api;
+    if (currentApi == null) {
+      throw ApiException('Not connected to a host.');
+    }
+    final created = await currentApi.shareTextSnippet(
+      text: text,
+      title: title,
+      deviceName: deviceName,
+    );
+    if (snapshot != null) {
+      final updated = [
+        created,
+        ...snapshot!.textSnippets.where((t) => t.id != created.id),
+      ].take(200).toList();
+      snapshot = WorkspaceSnapshot(
+        files: snapshot!.files,
+        textSnippets: updated,
+        hostShares: snapshot!.hostShares,
+        printers: snapshot!.printers,
+        printJobs: snapshot!.printJobs,
+        hostHostname: snapshot!.hostHostname,
+        osSpoolerAvailable: snapshot!.osSpoolerAvailable,
+        osSpoolerMessage: snapshot!.osSpoolerMessage,
+        security: snapshot!.security,
+      );
+      notifyListeners();
+    }
+    return created;
+  }
+
+  Future<void> deleteTextSnippet(String textId) async {
+    final currentApi = _api;
+    if (currentApi == null) {
+      throw ApiException('Not connected to a host.');
+    }
+    await currentApi.deleteTextSnippet(textId);
+    if (snapshot != null) {
+      snapshot = WorkspaceSnapshot(
+        files: snapshot!.files,
+        textSnippets:
+            snapshot!.textSnippets.where((t) => t.id != textId).toList(),
+        hostShares: snapshot!.hostShares,
+        printers: snapshot!.printers,
+        printJobs: snapshot!.printJobs,
+        hostHostname: snapshot!.hostHostname,
+        osSpoolerAvailable: snapshot!.osSpoolerAvailable,
+        osSpoolerMessage: snapshot!.osSpoolerMessage,
+        security: snapshot!.security,
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearTextSnippets() async {
+    final currentApi = _api;
+    if (currentApi == null) {
+      throw ApiException('Not connected to a host.');
+    }
+    await currentApi.clearTextSnippets();
+    if (snapshot != null) {
+      snapshot = WorkspaceSnapshot(
+        files: snapshot!.files,
+        textSnippets: const [],
+        hostShares: snapshot!.hostShares,
+        printers: snapshot!.printers,
+        printJobs: snapshot!.printJobs,
+        hostHostname: snapshot!.hostHostname,
+        osSpoolerAvailable: snapshot!.osSpoolerAvailable,
+        osSpoolerMessage: snapshot!.osSpoolerMessage,
+        security: snapshot!.security,
+      );
+      notifyListeners();
     }
   }
 

@@ -24,6 +24,7 @@ import type {
   PrinterTarget,
   SecurityStatus,
   SharedFile,
+  SharedTextItem,
   WorkspaceSnapshot,
   WsClientMessage,
   WsServerMessage,
@@ -680,6 +681,7 @@ async function buildSnapshot(
   const mdns = mdnsResponder.getStatus();
   return {
     files: state.files.map(stampVaultMediaToken),
+    textSnippets: state.textSnippets,
     hostShares: buildHostSharesWithStatus(),
     devices: isHostClient ? buildConnectedDevices() : [],
     printers: buildAllPrinters(),
@@ -2101,6 +2103,74 @@ async function startServer(): Promise<void> {
       // ignore invalid path cleanup
     }
     broadcast({ type: 'file:deleted', fileId: removed.id });
+    res.json({ ok: true });
+  });
+
+  // Two-way LAN copy-paste text sharing
+  app.get('/api/texts', requireAuth, (_req, res) => {
+    res.json({ textSnippets: state.textSnippets });
+  });
+
+  app.post('/api/texts', requireAuth, (req, res) => {
+    const body = (req.body || {}) as {
+      text?: unknown;
+      title?: unknown;
+      deviceName?: unknown;
+    };
+    const rawText = typeof body.text === 'string' ? body.text : '';
+    if (!rawText.trim()) {
+      res.status(400).json({ error: 'Text snippet cannot be empty.' });
+      return;
+    }
+    if (rawText.length > 65536) {
+      res.status(413).json({
+        error: 'Text snippet exceeds the 65,536 character limit. Share larger content as a file.',
+      });
+      return;
+    }
+
+    const rawTitle =
+      typeof body.title === 'string' ? body.title.trim().slice(0, 100) : '';
+    const deviceRaw =
+      typeof body.deviceName === 'string'
+        ? body.deviceName
+        : req.header('x-device-name') || 'LAN Device';
+    const createdByDevice = deviceRaw.trim().slice(0, 48) || 'LAN Device';
+
+    const item: SharedTextItem = {
+      id: crypto.randomUUID(),
+      text: rawText,
+      title: rawTitle || undefined,
+      createdByDevice,
+      createdByIp: normalizeClientIp(req.socket.remoteAddress || req.ip),
+      createdAt: new Date().toISOString(),
+    };
+
+    state.textSnippets.unshift(item);
+    if (state.textSnippets.length > 200) {
+      state.textSnippets = state.textSnippets.slice(0, 200);
+    }
+    saveState(state);
+    broadcast({ type: 'text:added', item });
+    res.status(201).json({ item });
+  });
+
+  app.delete('/api/texts/:id', requireAuth, (req, res) => {
+    const idx = state.textSnippets.findIndex((t) => t.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Text snippet not found.' });
+      return;
+    }
+    const [removed] = state.textSnippets.splice(idx, 1);
+    saveState(state);
+    broadcast({ type: 'text:deleted', textId: removed.id });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/texts', requireAuth, (_req, res) => {
+    state.textSnippets = [];
+    saveState(state);
+    broadcast({ type: 'texts:cleared' });
     res.json({ ok: true });
   });
 

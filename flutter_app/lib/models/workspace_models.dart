@@ -362,9 +362,42 @@ class MobileUploadTask {
   bool cancelledFlag;
 }
 
+class SharedTextItem {
+  const SharedTextItem({
+    required this.id,
+    required this.text,
+    this.title,
+    required this.createdByDevice,
+    required this.createdByIp,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String text;
+  final String? title;
+  final String createdByDevice;
+  final String createdByIp;
+  final String createdAt;
+
+  factory SharedTextItem.fromJson(Map<String, dynamic> json) {
+    final rawTitle = json['title'] as String?;
+    final cleanTitle =
+        (rawTitle != null && rawTitle.trim().isNotEmpty) ? rawTitle.trim() : null;
+    return SharedTextItem(
+      id: (json['id'] as String?) ?? '',
+      text: (json['text'] as String?) ?? '',
+      title: cleanTitle,
+      createdByDevice: (json['createdByDevice'] as String?) ?? 'LAN Device',
+      createdByIp: (json['createdByIp'] as String?) ?? '',
+      createdAt: (json['createdAt'] as String?) ?? '',
+    );
+  }
+}
+
 class WorkspaceSnapshot {
   const WorkspaceSnapshot({
     required this.files,
+    this.textSnippets = const [],
     required this.hostShares,
     required this.printers,
     required this.printJobs,
@@ -375,6 +408,7 @@ class WorkspaceSnapshot {
   });
 
   final List<SharedFile> files;
+  final List<SharedTextItem> textSnippets;
   final List<HostShare> hostShares;
   final List<PrinterTarget> printers;
   final List<PrintJob> printJobs;
@@ -388,6 +422,10 @@ class WorkspaceSnapshot {
       files: ((json['files'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(SharedFile.fromJson)
+          .toList(),
+      textSnippets: ((json['textSnippets'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(SharedTextItem.fromJson)
           .toList(),
       hostShares: ((json['hostShares'] as List?) ?? const [])
           .whereType<Map<String, dynamic>>()

@@ -14,6 +14,7 @@ import type {
   PrinterTarget,
   SecurityStatus,
   SharedFile,
+  SharedTextItem,
   WindowsAgentExeStatus,
   WorkspaceSnapshot,
   WsServerMessage,
@@ -219,6 +220,37 @@ export function useLanWorkspace() {
             files: prev.files.filter((f) => f.id !== msg.fileId),
           };
         });
+        return;
+      }
+
+      if (msg.type === 'text:added') {
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          const existing = prev.textSnippets ?? [];
+          if (existing.some((t) => t.id === msg.item.id)) return prev;
+          return {
+            ...prev,
+            textSnippets: [msg.item, ...existing].slice(0, 200),
+          };
+        });
+        return;
+      }
+
+      if (msg.type === 'text:deleted') {
+        setSnapshot((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            textSnippets: (prev.textSnippets ?? []).filter(
+              (t) => t.id !== msg.textId
+            ),
+          };
+        });
+        return;
+      }
+
+      if (msg.type === 'texts:cleared') {
+        setSnapshot((prev) => (prev ? { ...prev, textSnippets: [] } : prev));
         return;
       }
 
@@ -732,6 +764,83 @@ export function useLanWorkspace() {
     [authHeaders]
   );
 
+  const shareTextSnippet = useCallback(
+    async (text: string, title?: string): Promise<SharedTextItem> => {
+      const res = await fetch('/api/texts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Name': deviceName,
+          ...authHeaders(),
+        },
+        body: JSON.stringify({
+          text,
+          title: title?.trim() || undefined,
+          deviceName,
+        }),
+      });
+      const data = await readJsonSafe<{ item?: SharedTextItem; error?: string }>(
+        res,
+        'Failed to share text snippet.'
+      );
+      if (!res.ok || !data.item) {
+        throw new Error(data.error || 'Failed to share text snippet.');
+      }
+      const createdItem = data.item;
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const existing = prev.textSnippets ?? [];
+        if (existing.some((t) => t.id === createdItem.id)) return prev;
+        return {
+          ...prev,
+          textSnippets: [createdItem, ...existing].slice(0, 200),
+        };
+      });
+      return createdItem;
+    },
+    [authHeaders, deviceName]
+  );
+
+  const deleteTextSnippet = useCallback(
+    async (textId: string) => {
+      const res = await fetch(`/api/texts/${encodeURIComponent(textId)}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      });
+      if (!res.ok) {
+        const d = await readJsonSafe<{ error?: string }>(
+          res,
+          'Failed to delete text snippet.'
+        );
+        throw new Error(d.error || 'Failed to delete text snippet.');
+      }
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              textSnippets: (prev.textSnippets ?? []).filter((t) => t.id !== textId),
+            }
+          : prev
+      );
+    },
+    [authHeaders]
+  );
+
+  const clearTextSnippets = useCallback(async () => {
+    const res = await fetch('/api/texts', {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const d = await readJsonSafe<{ error?: string }>(
+        res,
+        'Failed to clear shared text feed.'
+      );
+      throw new Error(d.error || 'Failed to clear shared text feed.');
+    }
+    setSnapshot((prev) => (prev ? { ...prev, textSnippets: [] } : prev));
+  }, [authHeaders]);
+
   const rescanPrinters = useCallback(async () => {
     const res = await fetch('/api/printers/rescan', {
       method: 'POST',
@@ -1214,7 +1323,7 @@ export function useLanWorkspace() {
     const disp = res.headers.get('Content-Disposition') || '';
     const match = disp.match(/filename="([^"]+)"/i);
     const filename =
-      match?.[1] || 'DragonGroup-LocalBridge-PrintAgent-1.2.3-win-x64-Setup.exe';
+      match?.[1] || 'DragonGroup-LocalBridge-PrintAgent-1.2.4-win-x64-Setup.exe';
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1625,6 +1734,9 @@ export function useLanWorkspace() {
     downloadVaultFilesZip,
     fetchPreviewBlobUrl,
     deleteFile,
+    shareTextSnippet,
+    deleteTextSnippet,
+    clearTextSnippets,
     browseHostFilesystem,
     linkHostShare,
     unlinkHostShare,

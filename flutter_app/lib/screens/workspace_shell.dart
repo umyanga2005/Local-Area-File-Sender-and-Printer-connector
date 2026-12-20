@@ -8,10 +8,12 @@ import '../theme/app_theme.dart';
 import '../widgets/apk_update_sheet.dart';
 import 'printers_tab.dart';
 import 'shared_files_tab.dart';
+import 'text_share_tab.dart';
 
-/// Client-only workspace shell containing strictly two tabs:
+/// Client-only workspace shell containing three tabs:
 /// 1. Shared Files (Uploaded Vault + Read-Only Zero-Copy Host Folders)
-/// 2. Printers & Queue
+/// 2. Text Share (Two-way LAN Clipboard & Text Snippets)
+/// 3. Printers & Queue
 class WorkspaceShell extends StatefulWidget {
   const WorkspaceShell({super.key, required this.controller});
 
@@ -291,6 +293,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
               index: _tabIndex,
               children: [
                 SharedFilesTab(controller: ctrl),
+                TextShareTab(controller: ctrl),
                 PrintersTab(controller: ctrl),
               ],
             ),
@@ -304,7 +307,12 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
           NavigationDestination(
             icon: const Icon(Icons.folder_copy_outlined),
             selectedIcon: const Icon(Icons.folder_copy, color: AppColors.primary),
-            label: 'Shared Files (${snap?.files.length ?? 0})',
+            label: 'Files (${snap?.files.length ?? 0})',
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.content_paste_outlined),
+            selectedIcon: const Icon(Icons.content_paste, color: AppColors.primary),
+            label: 'Text Share (${snap?.textSnippets.length ?? 0})',
           ),
           NavigationDestination(
             icon: const Icon(Icons.print_outlined),

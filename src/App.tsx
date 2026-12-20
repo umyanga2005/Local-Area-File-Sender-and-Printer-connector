@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   BookOpen,
+  ClipboardPaste,
   FolderUp,
   Laptop,
   Menu,
@@ -26,14 +27,16 @@ import { PinGate } from './components/PinGate.tsx';
 import { PrintJobModal } from './components/PrintJobModal.tsx';
 import { PrintersView } from './components/PrintersView.tsx';
 import { SetupDocsView } from './components/SetupDocsView.tsx';
+import { TextShareView } from './components/TextShareView.tsx';
 import { SYSTEM_BRAND_NAME, SYSTEM_OWNER } from './constants/branding.ts';
 import { useLanWorkspace } from './hooks/useLanWorkspace.ts';
 import type { HostFileEntry, SharedFile } from './types.ts';
 
-type WorkspaceTab = 'files' | 'printers' | 'devices' | 'access' | 'docs';
+type WorkspaceTab = 'files' | 'texts' | 'printers' | 'devices' | 'access' | 'docs';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
   files: 'Shared Files',
+  texts: 'Text Share',
   printers: 'Printers & Queue',
   devices: 'Connected Devices',
   access: 'LAN Access & PIN',
@@ -68,6 +71,9 @@ export default function App() {
     downloadVaultFilesZip,
     fetchPreviewBlobUrl,
     deleteFile,
+    shareTextSnippet,
+    deleteTextSnippet,
+    clearTextSnippets,
     browseHostFilesystem,
     linkHostShare,
     unlinkHostShare,
@@ -178,7 +184,12 @@ export default function App() {
   const isHostClient = Boolean(security?.isHostClient ?? snapshot?.isHostClient ?? false);
 
   useEffect(() => {
-    if (!isHostClient && activeTab !== 'files' && activeTab !== 'printers') {
+    if (
+      !isHostClient &&
+      activeTab !== 'files' &&
+      activeTab !== 'texts' &&
+      activeTab !== 'printers'
+    ) {
       setActiveTab('files');
     }
   }, [activeTab, isHostClient]);
@@ -194,6 +205,7 @@ export default function App() {
   }
 
   const files = snapshot?.files ?? [];
+  const textSnippets = snapshot?.textSnippets ?? [];
   const hostShares = snapshot?.hostShares ?? [];
   const printers = snapshot?.printers ?? [];
   const printJobs = snapshot?.printJobs ?? [];
@@ -216,6 +228,13 @@ export default function App() {
       shortLabel: 'Files',
       count: files.length + hostShares.length,
       icon: <FolderUp className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'texts',
+      label: 'Text Share',
+      shortLabel: 'Text',
+      count: textSnippets.length,
+      icon: <ClipboardPaste className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'printers',
@@ -809,6 +828,17 @@ export default function App() {
                 setPreviewTarget({ kind: 'host', file, shareLabel })
               }
               onPrintHostFile={openPrintForHostFile}
+            />
+          )}
+
+          {activeTab === 'texts' && (
+            <TextShareView
+              snippets={textSnippets}
+              deviceName={deviceName}
+              loading={!snapshot && connectionState !== 'connected'}
+              onShareText={shareTextSnippet}
+              onDeleteText={deleteTextSnippet}
+              onClearAllTexts={clearTextSnippets}
             />
           )}
 

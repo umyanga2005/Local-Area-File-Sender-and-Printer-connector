@@ -1,7 +1,7 @@
 name: dragongroup_localbridge_mobile
 description: Client-only Flutter mobile companion for DragonGroup LocalBridge LAN (Owner PPGIAU Karunarathna).
 publish_to: "none"
-version: 1.2.3+5
+version: 1.2.4+6
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -11,9 +11,10 @@ dependencies:
     sdk: flutter
   file_picker: ^10.3.10
   http: ^1.2.2
-  mobile_scanner: ^6.0.2
+  mobile_scanner: ^6.0.11
   open_filex: ^4.5.0
   path_provider: ^2.1.4
+  permission_handler: ^11.3.1
   shared_preferences: ^2.3.2
   web_socket_channel: ^3.0.1
 

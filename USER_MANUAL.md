@@ -1,6 +1,6 @@
 # DragonGroup LocalBridge LAN — Complete Installation & User Manual
 
-**Software Product:** DragonGroup LocalBridge LAN (`v1.2.3`)  
+**Software Product:** DragonGroup LocalBridge LAN (`v1.2.4`)  
 **Owner:** PPGIAU Karunarathna  
 **Repository:** `https://github.com/umyanga2005/Local-Area-File-Sender-and-Printer-connector`
 
@@ -32,7 +32,7 @@ Choose **Method 1 (Native Standalone Installer — Recommended)** when installin
 
 ### 2.1 Windows 10 & Windows 11 (`.exe` Installer)
 
-1. Download **`DragonGroup-LocalBridge-LAN-1.2.3-win-x64-Setup.exe`** from the GitHub Releases page (or build it locally by running `desktop\build-installers.bat` inside the repository).
+1. Download **`DragonGroup-LocalBridge-LAN-1.2.4-win-x64-Setup.exe`** from the GitHub Releases page (or build it locally by running `desktop\build-installers.bat` inside the repository).
 2. Double-click the `.exe` setup file. *(If Windows SmartScreen appears for an unsigned build, click **More info → Run anyway**.)*
 3. Choose your install location (default is per-user AppData or custom folder), leave **Create Desktop Shortcut** and **Start Menu Shortcut** checked, and finish installation.
 4. Launch **DragonGroup LocalBridge LAN** from your Desktop or Start Menu.
@@ -44,7 +44,7 @@ Choose **Method 1 (Native Standalone Installer — Recommended)** when installin
 
 ### 2.2 macOS (`.dmg` Apple Silicon & Intel)
 
-1. Download **`DragonGroup-LocalBridge-LAN-1.2.3-mac-*.dmg`** from GitHub Releases (or build locally on a Mac with `cd desktop && ./build-installers.sh`).
+1. Download **`DragonGroup-LocalBridge-LAN-1.2.4-mac-*.dmg`** from GitHub Releases (or build locally on a Mac with `cd desktop && ./build-installers.sh`).
 2. Double-click the `.dmg` file and drag **DragonGroup LocalBridge LAN** into your **Applications** folder.
 3. Open **Applications → DragonGroup LocalBridge LAN**.
    - *First-launch Gatekeeper note for unsigned local builds:* Right-click (or Control-click) the app icon → click **Open** → confirm **Open** once (or allow it under **System Settings → Privacy & Security**).
@@ -52,11 +52,11 @@ Choose **Method 1 (Native Standalone Installer — Recommended)** when installin
 
 ### 2.3 Linux — Debian / Ubuntu / Mint (`.deb` Package)
 
-1. Download **`DragonGroup-LocalBridge-LAN-1.2.3-linux-amd64.deb`** from GitHub Releases (or build locally with `cd desktop && ./build-installers.sh`).
+1. Download **`DragonGroup-LocalBridge-LAN-1.2.4-linux-amd64.deb`** from GitHub Releases (or build locally with `cd desktop && ./build-installers.sh`).
 2. Install via terminal (or double-click in Software/GDebi):
    ```bash
    sudo apt update
-   sudo apt install ./DragonGroup-LocalBridge-LAN-1.2.3-linux-amd64.deb
+   sudo apt install ./DragonGroup-LocalBridge-LAN-1.2.4-linux-amd64.deb
    ```
 3. Launch **DragonGroup LocalBridge LAN** from your Desktop Application Menu (Network category) or run `dragongroup-localbridge-lan`.
 4. **Firewall (UFW):**
@@ -68,7 +68,7 @@ Choose **Method 1 (Native Standalone Installer — Recommended)** when installin
 
 > **Tip:** Using the `.AppImage` enables 1-click **atomic self-replacement updates** inside Linux when updating from a GitHub Release!
 
-1. Download **`DragonGroup-LocalBridge-LAN-1.2.3-linux-x86_64.AppImage`**.
+1. Download **`DragonGroup-LocalBridge-LAN-1.2.4-linux-x86_64.AppImage`**.
 2. Make it executable and launch:
    ```bash
    chmod +x DragonGroup-LocalBridge-LAN-*.AppImage
@@ -152,7 +152,7 @@ Tap the **Update icon** in the workspace top bar (or **Check App Updates** on th
 
 ### 7.1 Sharing USB & Network Printers
 - **Host PC Printers:** Installed Windows Spooler / macOS & Linux CUPS printers appear automatically in **Printers & Queue**. Click **Rescan Drivers** after plugging in a USB printer.
-- **USB Printers on Another Windows PC (Recommended `.exe` Installer):** Download **`DragonGroup-LocalBridge-PrintAgent-1.2.3-win-x64-Setup.exe`** from **Printers & Queue** (or GitHub Releases, or compile via `windows-print-agent\build-win-agent.bat`). It installs as a Windows System Tray app, pre-fills `http://192.168.1.250:3000`, auto-starts at login, and automatically reconnects whenever the Host comes online. *(For macOS/Linux clients, download `localbridge-print-agent.mjs` and run `node localbridge-print-agent.mjs --server http://192.168.1.250:3000`.)*
+- **USB Printers on Another Windows PC (Recommended `.exe` Installer):** Download **`DragonGroup-LocalBridge-PrintAgent-1.2.4-win-x64-Setup.exe`** from **Printers & Queue** (or GitHub Releases, or compile via `windows-print-agent\build-win-agent.bat`). It installs as a Windows System Tray app, pre-fills `http://192.168.1.250:3000`, auto-starts at login, and automatically reconnects whenever the Host comes online. *(For macOS/Linux clients, download `localbridge-print-agent.mjs` and run `node localbridge-print-agent.mjs --server http://192.168.1.250:3000`.)*
 - **Network IP Printers:** Click **Add System / Network Printer** to register Raw TCP (port `9100`) or IPP (port `631`) printers.
 
 ### 7.2 Printing From Adobe Acrobat Reader, Browsers, Office, iPad/iPhone & Android
