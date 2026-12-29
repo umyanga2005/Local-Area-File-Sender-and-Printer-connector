@@ -816,6 +816,8 @@ interface DispatchJobInput {
   orientation: 'portrait' | 'landscape';
   duplex: 'simplex' | 'long-edge' | 'short-edge';
   colorMode: 'color' | 'monochrome';
+  paperWidthMm?: number;
+  paperHeightMm?: number;
   hostOrigin?: { shareId: string; relativePath: string } | null;
   spoolName?: string;
   cleanupLocalAfterDispatch?: boolean;
@@ -833,6 +835,8 @@ function enqueueAndDispatchPrintJob(input: DispatchJobInput): PrintJob {
     orientation,
     duplex,
     colorMode,
+    paperWidthMm,
+    paperHeightMm,
     hostOrigin,
     spoolName,
     cleanupLocalAfterDispatch,
@@ -852,6 +856,8 @@ function enqueueAndDispatchPrintJob(input: DispatchJobInput): PrintJob {
     orientation,
     duplex,
     colorMode,
+    paperWidthMm,
+    paperHeightMm,
     status: 'queued',
     statusDetail: 'Queued for spooling...',
     createdAt: now,
@@ -5166,6 +5172,8 @@ async function startServer(): Promise<void> {
       fileSizeBytes,
       copies,
       orientation,
+      paperWidthMm,
+      paperHeightMm,
       submittedBy,
     }) => {
       enqueueAndDispatchPrintJob({
@@ -5179,6 +5187,8 @@ async function startServer(): Promise<void> {
         orientation,
         duplex: 'simplex',
         colorMode: 'monochrome',
+        paperWidthMm,
+        paperHeightMm,
         spoolName,
         cleanupLocalAfterDispatch: true,
       });

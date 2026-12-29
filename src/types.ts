@@ -99,6 +99,8 @@ export interface PrintJob {
   orientation: 'portrait' | 'landscape';
   duplex: 'simplex' | 'long-edge' | 'short-edge';
   colorMode: 'color' | 'monochrome';
+  paperWidthMm?: number;
+  paperHeightMm?: number;
   status: PrintJobStatus;
   statusDetail: string;
   createdAt: string;

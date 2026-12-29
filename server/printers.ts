@@ -355,6 +355,11 @@ export async function dispatchHostOsPrint(
     '-n',
     String(Math.max(1, Math.min(99, job.copies))),
   ];
+  if (job.paperWidthMm && job.paperHeightMm && Number.isFinite(job.paperWidthMm) && Number.isFinite(job.paperHeightMm)) {
+    const wMm = Number(job.paperWidthMm.toFixed(2));
+    const hMm = Number(job.paperHeightMm.toFixed(2));
+    args.push('-o', `media=Custom.${wMm}x${hMm}mm`);
+  }
   if (job.orientation === 'landscape') {
     args.push('-o', 'landscape');
   }
@@ -365,7 +370,9 @@ export async function dispatchHostOsPrint(
   } else {
     args.push('-o', 'sides=one-sided');
   }
-  if (job.colorMode === 'monochrome') {
+  // Skip ColorModel=Gray on custom-dimension thermal label jobs (already pure #000/#FFF vector)
+  // so CUPS does not force 8-bit grayscale halftone dithering on 203-DPI label printers.
+  if (job.colorMode === 'monochrome' && !(job.paperWidthMm && job.paperHeightMm)) {
     args.push('-o', 'ColorModel=Gray');
   }
   args.push('--', filePath);
